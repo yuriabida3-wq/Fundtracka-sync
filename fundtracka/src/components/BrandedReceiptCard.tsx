@@ -105,10 +105,27 @@ async function renderBrandedReceiptPng(params: {
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, width, headerH);
 
-  // Branded top bar text
+  // Branded top bar with optional organization logo
+  let brandTextX = 48;
+  if (org.logoUrl) {
+    const logoSameOrigin = org.logoUrl.startsWith('/') || org.logoUrl.startsWith('data:');
+    const logoImg = await loadCanvasImage(org.logoUrl, !logoSameOrigin);
+    if (logoImg && logoImg.width > 0 && logoImg.height > 0) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(48, 30, 62, 62, 14);
+      ctx.fill();
+      const logoScale = Math.min(50 / logoImg.width, 50 / logoImg.height);
+      const lW = logoImg.width * logoScale;
+      const lH = logoImg.height * logoScale;
+      ctx.drawImage(logoImg, 48 + (62 - lW) / 2, 30 + (62 - lH) / 2, lW, lH);
+      brandTextX = 126;
+    }
+  }
+
   ctx.fillStyle = '#93C5FD';
   ctx.font = '700 20px system-ui, -apple-system, sans-serif';
-  ctx.fillText(`${org.name.toUpperCase()}  ·  ${campaign.categoryLabel.toUpperCase()}`, 48, 58);
+  ctx.fillText(`${org.name.toUpperCase()}  ·  ${campaign.categoryLabel.toUpperCase()}`, brandTextX, 68);
 
   const badgeLabel = ticket
     ? 'OFFICIAL QR PASS'
@@ -118,7 +135,7 @@ async function renderBrandedReceiptPng(params: {
   ctx.fillStyle = '#2DD4BF';
   ctx.font = '700 18px system-ui, -apple-system, sans-serif';
   const badgeW = ctx.measureText(badgeLabel).width;
-  ctx.fillText(badgeLabel, width - 48 - badgeW, 58);
+  ctx.fillText(badgeLabel, width - 48 - badgeW, 68);
 
   // Campaign / Event Title
   ctx.fillStyle = '#FFFFFF';
@@ -361,8 +378,17 @@ export function BrandedReceiptCard({
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#070B19]/95 via-[#070B19]/60 to-[#070B19]/30" />
           <div className="relative flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
-            <span className="text-blue-200 break-words min-w-0">
-              {org.name} · {campaign.categoryLabel}
+            <span className="inline-flex items-center gap-2 text-blue-200 break-words min-w-0">
+              {org.logoUrl && (
+                <img
+                  src={org.logoUrl}
+                  alt={`${org.name} logo`}
+                  className="w-8 h-8 rounded-lg bg-white object-contain p-0.5 shrink-0 shadow-sm"
+                />
+              )}
+              <span className="truncate">
+                {org.name} · {campaign.categoryLabel}
+              </span>
             </span>
             <span className="inline-flex items-center gap-1 text-[#2DD4BF] shrink-0">
               <CheckCircle2 className="w-3.5 h-3.5 animate-ft-check" />

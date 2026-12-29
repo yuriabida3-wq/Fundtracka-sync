@@ -75,6 +75,7 @@ export interface Organization {
   planType: PlanType;
   planStatus: 'active' | 'trial' | 'past_due';
   brandColor: string;
+  logoUrl?: string;
   contactPhone: string;
   contactEmail: string;
   whatsappEnabled: boolean;
@@ -104,6 +105,7 @@ export interface PublicOrganization {
   description: string;
   location: string;
   brandColor: string;
+  logoUrl?: string;
   showPublicExpenses: boolean;
   isLive?: boolean;
   destination: PublicDestination;
@@ -132,6 +134,7 @@ export interface Campaign {
   summary: string;
   description: string;
   imageUrl: string;
+  imageUrls?: string[];
   pricingMode: 'fixed' | 'flexible';
   unitAmountKes: number;
   suggestedAmountsKes: number[];

@@ -8,6 +8,8 @@ import {
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
   Landmark,
   LayoutDashboard,
   Lock,
@@ -29,6 +31,7 @@ import {
   Upload,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   addExpenseApi,
@@ -65,6 +68,7 @@ import type {
 } from '../types/fundtracka';
 import { formatKes } from '../utils/fees';
 import { compressImageForUpload } from '../utils/imageCompress';
+import { downloadFundReportPdf } from '../utils/pdfReport';
 import { DoorCamScanner } from './DoorCamScanner';
 import { QrPosterCard } from './QrCodePoster';
 import type { AppRoute } from './TopBar';
@@ -332,15 +336,20 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [setupActionKey, setSetupActionKey] = useState<string>('');
   const [setupItemTitle, setSetupItemTitle] = useState('');
   const [setupItemSummary, setSetupItemSummary] = useState('');
+  const [setupItemDescription, setSetupItemDescription] = useState('');
   const [setupItemMode, setSetupItemMode] = useState<'fixed' | 'flexible'>('fixed');
   const [setupItemAmount, setSetupItemAmount] = useState(1000);
   const [setupItemGoal, setSetupItemGoal] = useState(0);
   const [setupItemType, setSetupItemType] = useState<CampaignItemType>('collection');
   const [setupItemCategoryLabel, setSetupItemCategoryLabel] = useState('Collection');
   const [setupItemImage, setSetupItemImage] = useState('/images/hero-qr.jpg');
+  const [setupItemImages, setSetupItemImages] = useState<string[]>([]);
   const [setupItemPrompt, setSetupItemPrompt] = useState('Reference Note (optional)');
   const [setupUnitsText, setSetupUnitsText] = useState('A-101, A-102, B-201, B-202');
   const [setupItemBusy, setSetupItemBusy] = useState(false);
+  const [uploadingSetupImg, setUploadingSetupImg] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -373,7 +382,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         setInitialTabPicked(true);
         const needsSetup =
           !res.organization.destination.shortCode.trim() || res.organization.planStatus !== 'active';
-        if (currentUser.role !== 'scanner' && needsSetup) {
+        if (res.organization.planStatus !== 'active' || (currentUser.role !== 'scanner' && needsSetup)) {
           setTab('setup');
         }
       }
@@ -493,6 +502,34 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     showToast('Full income, expense & net balance CSV exported.');
   };
 
+  const handleExportPdf = async () => {
+    if (!org) return;
+    setExportingPdf(true);
+    try {
+      const selectedCamp =
+        txCampaignFilter === 'all' ? undefined : campaigns.find((c) => c.id === txCampaignFilter);
+      const filterParts = [
+        selectedCamp ? selectedCamp.title : 'All items',
+        txSearch.trim() ? `Search: "${txSearch.trim()}"` : '',
+      ].filter(Boolean);
+      await downloadFundReportPdf({
+        org,
+        transactions: filteredTxs,
+        expenses,
+        totalRaised,
+        totalExpenses,
+        netBalance,
+        totalWalletFees,
+        filterLabel: filterParts.join(' · '),
+      });
+      showToast('Branded PDF report downloaded.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to generate PDF report.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const handleSaveCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCamp?.title) return;
@@ -504,9 +541,24 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               .map((u) => u.trim())
               .filter(Boolean)
           : editingCamp.unitsList;
+      const cleanImages = Array.from(
+        new Set(
+          (editingCamp.imageUrls && editingCamp.imageUrls.length > 0
+            ? editingCamp.imageUrls
+            : editingCamp.imageUrl
+            ? [editingCamp.imageUrl]
+            : []
+          )
+            .map((u) => String(u || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 3);
+      const coverUrl = cleanImages[0] || editingCamp.imageUrl || '/images/hero-qr.jpg';
       await saveCampaignApi({
         ...editingCamp,
         title: editingCamp.title,
+        imageUrl: coverUrl,
+        imageUrls: cleanImages.length > 0 ? cleanImages : [coverUrl],
         unitsList: parsedUnits,
       });
       setEditingCamp(null);
@@ -518,23 +570,95 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     }
   };
 
-  const handlePhotoUpload = async (file: File) => {
-    setUploadingImg(true);
+  const handleLogoUpload = async (file: File) => {
+    setUploadingLogo(true);
     try {
-      const compressed = await compressImageForUpload(file, 1200, 0.78);
+      const compressed = await compressImageForUpload(file, 480, 0.85);
       const uploaded = await uploadCampaignImageApi(compressed.mimeType, compressed.base64);
-      setEditingCamp((prev) => (prev ? { ...prev, imageUrl: uploaded.url } : prev));
-      const beforeKb = Math.max(1, Math.round(compressed.originalBytes / 1024));
+      const res = await updateOrgSettingsApi({ logoUrl: uploaded.url });
+      setOrg(res.organization);
       const afterKb = Math.max(1, Math.round(compressed.compressedBytes / 1024));
+      showToast(`Logo updated (${afterKb} KB) — now shown on receipts, QR posters & PDFs.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Logo upload failed.');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    setUploadingLogo(true);
+    try {
+      const res = await updateOrgSettingsApi({ logoUrl: '' });
+      setOrg(res.organization);
+      showToast('Logo removed.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to remove logo.');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const getEditingImages = (camp: Partial<Campaign> | null): string[] => {
+    if (!camp) return [];
+    const list = camp.imageUrls && camp.imageUrls.length > 0 ? camp.imageUrls : camp.imageUrl ? [camp.imageUrl] : [];
+    return Array.from(new Set(list.map((u) => String(u || '').trim()).filter(Boolean))).slice(0, 3);
+  };
+
+  const handlePhotoUploadBatch = async (files: FileList, target: 'setup' | 'edit') => {
+    const current = target === 'setup' ? setupItemImages : getEditingImages(editingCamp);
+    const remainingSlots = 3 - current.length;
+    if (remainingSlots <= 0) {
+      showToast('Maximum 3 images per item. Remove one to upload another.');
+      return;
+    }
+    const picked = Array.from(files).slice(0, remainingSlots);
+    const skippedCount = files.length - picked.length;
+    if (target === 'setup') setUploadingSetupImg(true);
+    else setUploadingImg(true);
+    try {
+      const newUrls: string[] = [];
+      let totalOrig = 0;
+      let totalComp = 0;
+      for (const file of picked) {
+        const compressed = await compressImageForUpload(file, 1200, 0.78);
+        const uploaded = await uploadCampaignImageApi(compressed.mimeType, compressed.base64);
+        newUrls.push(uploaded.url);
+        totalOrig += compressed.originalBytes;
+        totalComp += compressed.compressedBytes;
+      }
+      if (target === 'setup') {
+        setSetupItemImages((prev) => {
+          const next = Array.from(new Set([...prev, ...newUrls])).slice(0, 3);
+          if (next[0]) setSetupItemImage(next[0]);
+          return next;
+        });
+      } else {
+        setEditingCamp((prev) => {
+          if (!prev) return prev;
+          const prevList =
+            prev.imageUrls && prev.imageUrls.length > 0 ? prev.imageUrls : prev.imageUrl ? [prev.imageUrl] : [];
+          // Replace stock placeholder when first real photo is uploaded
+          const isSingleDefault =
+            prevList.length === 1 &&
+            (prevList[0].startsWith('/images/') && !prev.id);
+          const base = isSingleDefault ? [] : prevList;
+          const next = Array.from(new Set([...base, ...newUrls])).slice(0, 3);
+          return { ...prev, imageUrls: next, imageUrl: next[0] || prev.imageUrl };
+        });
+      }
+      const beforeKb = Math.max(1, Math.round(totalOrig / 1024));
+      const afterKb = Math.max(1, Math.round(totalComp / 1024));
+      const savedPct = totalOrig > 0 ? Math.max(0, Math.round(((totalOrig - totalComp) / totalOrig) * 100)) : 0;
+      const suffix = skippedCount > 0 ? ` (max 3 reached, ${skippedCount} skipped)` : '';
       showToast(
-        compressed.savedPercent > 0
-          ? `Photo compressed: ${beforeKb.toLocaleString()} KB → ${afterKb.toLocaleString()} KB (${compressed.savedPercent}% smaller).`
-          : 'Photo uploaded.'
+        `${newUrls.length} photo${newUrls.length === 1 ? '' : 's'} compressed: ${beforeKb.toLocaleString()} KB → ${afterKb.toLocaleString()} KB (${savedPct}% smaller)${suffix}.`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
-      setUploadingImg(false);
+      if (target === 'setup') setUploadingSetupImg(false);
+      else setUploadingImg(false);
     }
   };
 
@@ -817,6 +941,8 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               .map((u) => u.trim())
               .filter(Boolean)
           : undefined;
+      const finalImages =
+        setupItemImages.length > 0 ? setupItemImages.slice(0, 3) : [setupItemImage];
       await saveCampaignApi({
         title: setupItemTitle.trim(),
         categoryLabel: setupItemCategoryLabel,
@@ -825,15 +951,21 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         unitAmountKes: Math.max(0, Number(setupItemAmount) || 0),
         goalAmountKes: Math.max(0, Number(setupItemGoal) || 0),
         summary: setupItemSummary.trim(),
-        imageUrl: setupItemImage,
+        description: setupItemDescription.trim(),
+        imageUrl: finalImages[0] || setupItemImage,
+        imageUrls: finalImages,
         unitPromptLabel: setupItemPrompt,
         unitsList,
         listedOnPublicEvents: setupItemType === 'ticket',
         published: true,
         featured: campaigns.length === 0,
       });
+      setSetupItemTitle('');
+      setSetupItemSummary('');
+      setSetupItemDescription('');
+      setSetupItemImages([]);
       await loadData();
-      showToast('Payment item saved! Preview your page anytime.');
+      showToast('Payment item saved! You can edit it anytime below or in Links & QR.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to save item.');
     } finally {
@@ -853,7 +985,9 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
   const shareUrl = `${window.location.origin}/c/${encodeURIComponent(org.slug)}`;
   const hasDestination = Boolean(org.destination.shortCode.trim());
-  const isOrgLive = org.planStatus === 'active' && hasDestination;
+  const isPlanActive = org.planStatus === 'active';
+  const isOrgLive = isPlanActive && hasDestination;
+  const effectiveTab: DashTab = !isPlanActive ? 'setup' : tab;
 
   const inputClass =
     'w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] text-sm text-[#0B1026] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]';
@@ -878,16 +1012,24 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
       {/* Sidebar */}
       <aside className="no-print lg:col-span-3 min-w-0 w-full bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-3.5 sm:p-4 lg:sticky lg:top-24 shadow-xs">
         <div className="px-1.5 sm:px-2 pb-3.5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="font-display text-base sm:text-lg font-bold text-[#0B1026] dark:text-white leading-tight truncate">
-              {org.name}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-1.5">
-              <span className="truncate max-w-[140px]">{currentUser.name}</span>
-              <span>·</span>
-              <span className="capitalize font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                {currentUser.role}
-              </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {org.logoUrl && (
+              <img
+                src={org.logoUrl}
+                alt={`${org.name} logo`}
+                className="w-9 h-9 rounded-xl bg-white border border-slate-200 dark:border-slate-700 object-contain p-0.5 shrink-0"
+              />
+            )}
+            <div className="min-w-0">
+              <p className="font-display text-base sm:text-lg font-bold text-[#0B1026] dark:text-white leading-tight truncate">
+                {org.name}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-1.5">
+                <span className="truncate max-w-[140px]">{currentUser.name}</span>
+                <span>·</span>
+                <span className="capitalize font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                  {currentUser.role}
+                </span>
             </p>
             {myPerms.readOnly && !isOwner && (
               <span className="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[11px] font-semibold">
@@ -895,6 +1037,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 Read-Only Access
               </span>
             )}
+            </div>
           </div>
           {/* Compact mobile actions */}
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
@@ -925,20 +1068,36 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         <nav className="mt-3 flex lg:flex-col gap-1.5 overflow-x-auto pb-1 lg:pb-0 -mx-1 px-1 overscroll-x-contain">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = tab === item.id;
+            const locked = !isPlanActive && item.id !== 'setup';
+            const active = effectiveTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
-                className={`lg:w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                onClick={() => {
+                  if (locked) {
+                    setTab('setup');
+                    showToast('Pay for a plan in Step 4 to unlock this feature (starting at KES 800).');
+                    window.setTimeout(() => {
+                      document.getElementById('plan-activation-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 80);
+                    return;
+                  }
+                  setTab(item.id);
+                }}
+                className={`lg:w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-[#2563EB] text-white shadow-sm'
+                    : locked
+                    ? 'text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-[#0B1026] dark:hover:text-white'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                {item.label}
+                <span className="flex items-center gap-2.5">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {!isPlanActive && item.id === 'setup' ? 'Setup & Pay' : item.label}
+                </span>
+                {locked && <Lock className="w-3.5 h-3.5 shrink-0 opacity-75" />}
               </button>
             );
           })}
@@ -969,7 +1128,32 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
       {/* Main Content */}
       <main className="lg:col-span-9 space-y-5 sm:space-y-6 min-w-0 w-full">
-        {tab === 'setup' && (
+        {!isPlanActive && (
+          <div className="rounded-2xl border-2 border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Lock className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                  Workspace locked until plan payment
+                </p>
+                <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
+                  Complete your setup below, then choose and pay for your plan (starting at KES 800) to unlock Overview, Links &amp; QR, Door Scanner, Expenses, PDF Reports, Team Access, and live M-Pesa payments.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                document.getElementById('plan-activation-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              }
+              className="shrink-0 px-4 py-2 rounded-xl bg-amber-900 dark:bg-amber-300 text-white dark:text-[#0B1026] text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              Pay to Unlock
+            </button>
+          </div>
+        )}
+
+        {effectiveTab === 'setup' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             {/* Setup Status Header */}
             <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
@@ -1029,6 +1213,58 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 ))}
               </div>
             </div>
+
+            {/* Brand Logo Card (shown on receipts, event passes, QR posters & PDFs) */}
+            <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="w-16 h-16 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] flex items-center justify-center overflow-hidden shrink-0">
+                  {org.logoUrl ? (
+                    <img
+                      src={org.logoUrl}
+                      alt={`${org.name} logo`}
+                      className="w-full h-full object-contain p-1.5 bg-white"
+                    />
+                  ) : (
+                    <ImageIcon className="w-6 h-6 text-slate-400" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#0B1026] dark:text-white">
+                    Your brand logo (for receipts &amp; passes)
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    Auto-compressed on upload. Appears on your public page, QR posters, PDF reports, and every branded receipt or event gate pass payers receive.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingLogo ? 'Uploading...' : org.logoUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    disabled={uploadingLogo || currentUser.permissions.readOnly}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleLogoUpload(file);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                </label>
+                {org.logoUrl && !currentUser.permissions.readOnly && (
+                  <button
+                    type="button"
+                    disabled={uploadingLogo}
+                    onClick={() => void handleRemoveLogo()}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </section>
 
             {/* Step 1: What Are You Collecting? (Action-first for ALL business types) */}
             <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
@@ -1198,11 +1434,17 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   placeholder="Optional target goal (0 = hide bar)"
                   className={`${inputClass} font-mono-num`}
                 />
-                <textarea
-                  rows={2}
+                <input
                   value={setupItemSummary}
                   onChange={(e) => setSetupItemSummary(e.target.value)}
-                  placeholder="Short description for payers"
+                  placeholder="Short headline summary (shown on cards)"
+                  className={`${inputClass} sm:col-span-2`}
+                />
+                <textarea
+                  rows={3}
+                  value={setupItemDescription}
+                  onChange={(e) => setSetupItemDescription(e.target.value)}
+                  placeholder="Full product or event description (schedule, inclusions, terms, pickup/venue notes — clients can read this before paying)"
                   className={`${inputClass} sm:col-span-2`}
                 />
                 {setupItemType === 'unit_rent' && (
@@ -1213,6 +1455,64 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     className={`${inputClass} sm:col-span-2 font-mono-num`}
                   />
                 )}
+
+                {/* Up to 3 compressed images */}
+                <div className="sm:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-[#0B1026] dark:text-white">
+                        Photos ({setupItemImages.length} / 3) · Auto-compressed
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Upload up to 3 pictures so clients can preview your product or event.
+                      </p>
+                    </div>
+                    {setupItemImages.length < 3 && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-[#2563EB] bg-[#2563EB]/10 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 shrink-0" />
+                        <span>{uploadingSetupImg ? 'Compressing...' : 'Add Photos'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          className="sr-only"
+                          disabled={uploadingSetupImg || !canManageCampaigns}
+                          onChange={(e) => {
+                            if (e.target.files?.length) void handlePhotoUploadBatch(e.target.files, 'setup');
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                  {setupItemImages.length > 0 && (
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {setupItemImages.map((url, idx) => (
+                        <div
+                          key={`setup-img-${idx}`}
+                          className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 aspect-[4/3] bg-slate-100 dark:bg-slate-800"
+                        >
+                          <img src={url} alt={`Upload ${idx + 1}`} className="w-full h-full object-cover" />
+                          {idx === 0 && (
+                            <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-[#0B1026]/80 text-white text-[10px] font-bold">
+                              Cover
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Remove photo ${idx + 1}`}
+                            onClick={() =>
+                              setSetupItemImages((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[#0B1026]/80 text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -1223,7 +1523,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 >
                   {setupItemBusy ? 'Saving Item...' : 'Save Item to Page'}
                 </button>
-                {campaigns.length > 0 && (
+                {campaigns.length > 0 && isPlanActive && (
                   <button
                     type="button"
                     onClick={() => setTab('campaigns')}
@@ -1233,10 +1533,72 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   </button>
                 )}
               </div>
+
+              {campaigns.length > 0 && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Saved items — click Edit to update photos or description
+                  </p>
+                  <div className="grid sm:grid-cols-2 gap-2.5">
+                    {campaigns.slice(0, 4).map((c) => {
+                      const photoCount = c.imageUrls?.length || (c.imageUrl ? 1 : 0);
+                      return (
+                        <div
+                          key={`setup-saved-${c.id}`}
+                          className="rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-2.5 flex items-center justify-between gap-2.5 min-w-0"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={c.imageUrl}
+                              alt=""
+                              className="w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200 dark:bg-slate-800"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#0B1026] dark:text-white truncate">{c.title}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {photoCount} photo{photoCount === 1 ? '' : 's'}
+                              </p>
+                            </div>
+                          </div>
+                          {canManageCampaigns && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!isPlanActive) {
+                                  document.getElementById('plan-activation-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  showToast('Activate a plan in Step 4 to unlock full item editing and go live.');
+                                  return;
+                                }
+                                setEditingCamp({
+                                  ...c,
+                                  imageUrls:
+                                    c.imageUrls && c.imageUrls.length > 0
+                                      ? c.imageUrls
+                                      : c.imageUrl
+                                      ? [c.imageUrl]
+                                      : [],
+                                });
+                                setUnitsDraftText((c.unitsList || []).join(', '));
+                                setTab('campaigns');
+                              }}
+                              className="shrink-0 px-3 py-1.5 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] cursor-pointer"
+                            >
+                              {isPlanActive ? 'Edit' : 'Locked'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </form>
 
             {/* Step 4: Choose Plan & Go Live */}
-            <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
+            <section
+              id="plan-activation-card"
+              className="bg-white dark:bg-[#0F1629] border-2 border-[#2563EB]/40 rounded-3xl p-5 sm:p-6 space-y-4 scroll-mt-24"
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-[#0B1026] dark:text-white">
@@ -1389,7 +1751,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           </div>
         )}
 
-        {tab === 'overview' && (
+        {effectiveTab === 'overview' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             {!isOrgLive && (
               <div className="rounded-2xl border border-[#2563EB]/30 bg-[#2563EB]/8 dark:bg-[#2563EB]/15 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1422,14 +1784,32 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     : 'Setup in progress · Add your Till or Paybill in Setup'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setQrModalCamp(null)}
-                className="ft-tap w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer whitespace-nowrap shadow-sm shrink-0"
-              >
-                <QrCode className="w-4 h-4" />
-                Download QR Poster
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setTab('campaigns')}
+                  className="ft-tap flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] hover:bg-slate-50 dark:hover:bg-slate-800 text-[#0B1026] dark:text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-4 h-4 text-[#2563EB]" />
+                  Edit Items &amp; Photos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('setup')}
+                  className="ft-tap flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] hover:bg-slate-50 dark:hover:bg-slate-800 text-[#0B1026] dark:text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-4 h-4 text-[#0D9488]" />
+                  Logo &amp; Setup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrModalCamp(null)}
+                  className="ft-tap flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap shadow-sm"
+                >
+                  <QrCode className="w-4 h-4" />
+                  QR Poster
+                </button>
+              </div>
             </div>
 
             {/* 4 Key Metrics */}
@@ -1669,7 +2049,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           </div>
         )}
 
-        {tab === 'campaigns' && (
+        {effectiveTab === 'campaigns' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
               <h1 className="font-display text-xl sm:text-3xl font-bold text-[#0B1026] dark:text-white">
@@ -1700,6 +2080,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       summary: '',
                       description: '',
                       imageUrl: '/images/hero-qr.jpg',
+                      imageUrls: ['/images/hero-qr.jpg'],
                       pricingMode: defaultItemType === 'ticket' || defaultItemType === 'unit_rent' ? 'fixed' : 'flexible',
                       unitAmountKes: defaultItemType === 'ticket' ? 1500 : defaultItemType === 'unit_rent' ? 18000 : 1000,
                       goalAmountKes: 200000,
@@ -1784,11 +2165,17 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     <option value="flexible">Flexible amount</option>
                     <option value="fixed">Fixed price</option>
                   </select>
-                  <textarea
-                    rows={2}
+                  <input
                     value={editingCamp.summary || ''}
                     onChange={(e) => setEditingCamp({ ...editingCamp, summary: e.target.value })}
-                    placeholder="Short description shown on the public QR payment page"
+                    placeholder="Short headline summary shown on the public QR payment page"
+                    className={`sm:col-span-2 ${inputClass}`}
+                  />
+                  <textarea
+                    rows={3}
+                    value={editingCamp.description || ''}
+                    onChange={(e) => setEditingCamp({ ...editingCamp, description: e.target.value })}
+                    placeholder="Full product or event description (schedule, inclusions, venue directions, delivery/pickup info)"
                     className={`sm:col-span-2 ${inputClass}`}
                   />
                   <div>
@@ -1902,23 +2289,75 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     </div>
                   )}
 
-                  <label className="sm:col-span-2 flex items-center justify-center sm:justify-start gap-2 px-3.5 py-2.5 rounded-xl border border-dashed border-[#2563EB] bg-[#2563EB]/8 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] cursor-pointer">
-                    <Upload className="w-4 h-4 shrink-0" />
-                    <span className="truncate">
-                      {uploadingImg ? 'Compressing & uploading...' : 'Upload Photo (auto-compressed)'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="sr-only"
-                      disabled={uploadingImg}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) void handlePhotoUpload(file);
-                        e.currentTarget.value = '';
-                      }}
-                    />
-                  </label>
+                  {(() => {
+                    const editImgs = getEditingImages(editingCamp);
+                    return (
+                      <div className="sm:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-[#0B1026] dark:text-white">
+                              Item Photos ({editImgs.length} / 3) · Auto-compressed
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              First image is the cover photo shown on receipts and cards.
+                            </p>
+                          </div>
+                          {editImgs.length < 3 && (
+                            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-[#2563EB] bg-[#2563EB]/10 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] cursor-pointer">
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
+                              <span>{uploadingImg ? 'Compressing...' : 'Upload Photo(s)'}</span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                multiple
+                                className="sr-only"
+                                disabled={uploadingImg}
+                                onChange={(e) => {
+                                  if (e.target.files?.length) void handlePhotoUploadBatch(e.target.files, 'edit');
+                                  e.currentTarget.value = '';
+                                }}
+                              />
+                            </label>
+                          )}
+                        </div>
+                        {editImgs.length > 0 && (
+                          <div className="grid grid-cols-3 gap-2.5">
+                            {editImgs.map((url, idx) => (
+                              <div
+                                key={`edit-img-${idx}`}
+                                className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 aspect-[4/3] bg-slate-100 dark:bg-slate-800"
+                              >
+                                <img src={url} alt={`Item photo ${idx + 1}`} className="w-full h-full object-cover" />
+                                {idx === 0 && (
+                                  <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-[#0B1026]/80 text-white text-[10px] font-bold">
+                                    Cover
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={`Remove photo ${idx + 1}`}
+                                  onClick={() =>
+                                    setEditingCamp((prev) => {
+                                      if (!prev) return prev;
+                                      const next = getEditingImages(prev).filter((_, i) => i !== idx);
+                                      return {
+                                        ...prev,
+                                        imageUrls: next,
+                                        imageUrl: next[0] || '/images/hero-qr.jpg',
+                                      };
+                                    })
+                                  }
+                                  className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[#0B1026]/80 text-white flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="flex items-center gap-3 pt-2">
                   <button
@@ -1952,13 +2391,21 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     key={c.id}
                     className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden flex flex-col min-w-0"
                   >
-                    <img
-                      src={c.imageUrl}
-                      alt={c.title}
-                      loading="lazy"
-                      decoding="async"
-                      className="h-40 w-full object-cover bg-slate-100 dark:bg-slate-800"
-                    />
+                    <div className="relative">
+                      <img
+                        src={c.imageUrl}
+                        alt={c.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-40 w-full object-cover bg-slate-100 dark:bg-slate-800"
+                      />
+                      {(c.imageUrls?.length || 0) > 1 && (
+                        <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-lg bg-[#070B19]/75 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                          <ImageIcon className="w-3 h-3" />
+                          {c.imageUrls?.length} photos
+                        </span>
+                      )}
+                    </div>
                     <div className="p-4 sm:p-5 flex-1 flex flex-col min-w-0">
                       <p className="text-xs text-[#2563EB] dark:text-[#60A5FA] font-bold break-words">
                         {c.categoryLabel} · {c.itemType === 'ticket' ? 'QR Ticket' : c.itemType === 'unit_rent' ? `${c.unitsList?.length || 0} Doors` : c.published ? 'Published' : 'Draft'}
@@ -1990,12 +2437,20 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           <button
                             type="button"
                             onClick={() => {
-                              setEditingCamp(c);
+                              setEditingCamp({
+                                ...c,
+                                imageUrls:
+                                  c.imageUrls && c.imageUrls.length > 0
+                                    ? c.imageUrls
+                                    : c.imageUrl
+                                    ? [c.imageUrl]
+                                    : [],
+                              });
                               setUnitsDraftText((c.unitsList || []).join(', '));
                             }}
                             className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0B1026] dark:text-white cursor-pointer"
                           >
-                            Edit
+                            Edit &amp; Photos
                           </button>
                         )}
                         {canManageCampaigns && (
@@ -2022,7 +2477,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         )}
 
         {/* DOOR CAM TICKET SCANNER TAB */}
-        {tab === 'scanner' && (
+        {effectiveTab === 'scanner' && (
           <div className="ft-snap-view">
             <DoorCamScanner
               tickets={tickets}
@@ -2035,7 +2490,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         )}
 
         {/* EXPENSES TAB */}
-        {tab === 'expenses' && (
+        {effectiveTab === 'expenses' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
               <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
@@ -2238,7 +2693,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           </div>
         )}
 
-        {tab === 'transactions' && (
+        {effectiveTab === 'transactions' && (
           <div className="space-y-5 ft-snap-view print-surface bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
               <div className="min-w-0">
@@ -2251,14 +2706,25 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               </div>
               <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
                 {canExportReports && (
-                  <button
-                    type="button"
-                    onClick={exportCsv}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Export Full CSV
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={exportingPdf}
+                      onClick={() => void handleExportPdf()}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      {exportingPdf ? 'Building PDF...' : 'Download PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={exportCsv}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export CSV
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -2364,7 +2830,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           </div>
         )}
 
-        {tab === 'wallet' && (
+        {effectiveTab === 'wallet' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             <div className="bg-gradient-to-br from-[#0B1026] via-[#132049] to-[#0D3B46] text-white rounded-3xl p-5 sm:p-8 flex flex-col gap-5 shadow-lg">
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -2687,7 +3153,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         )}
 
         {/* TEAM & GRANULAR LEADER-CONTROLLED PERMISSIONS */}
-        {tab === 'team' && (
+        {effectiveTab === 'team' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-6">
               <h1 className="font-display text-xl sm:text-2xl font-bold text-[#0B1026] dark:text-white">
@@ -2841,8 +3307,60 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           </div>
         )}
 
-        {tab === 'settings' && (
+        {effectiveTab === 'settings' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
+            {/* Organization Logo Branding */}
+            <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="w-16 h-16 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] flex items-center justify-center overflow-hidden shrink-0">
+                  {org.logoUrl ? (
+                    <img
+                      src={org.logoUrl}
+                      alt={`${org.name} logo`}
+                      className="w-full h-full object-contain p-1.5 bg-white"
+                    />
+                  ) : (
+                    <ImageIcon className="w-6 h-6 text-slate-400" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-bold text-[#0B1026] dark:text-white">
+                    Brand logo for receipts &amp; passes
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    Shown on your public page, QR posters, PDF reconciliation reports, and every branded payer receipt or event pass.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingLogo ? 'Uploading...' : org.logoUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    disabled={uploadingLogo || currentUser.permissions.readOnly}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handleLogoUpload(file);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                </label>
+                {org.logoUrl && !currentUser.permissions.readOnly && (
+                  <button
+                    type="button"
+                    disabled={uploadingLogo}
+                    onClick={() => void handleRemoveLogo()}
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </section>
+
             <form
               onSubmit={handleSaveDestination}
               className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-6 space-y-4"

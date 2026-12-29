@@ -86,16 +86,25 @@ export function QrPosterCard({ org, campaign, shareUrl, onClose, asModal = false
   const content = (
     <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 rounded-3xl overflow-hidden max-w-md w-full min-w-0 max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col print-surface shadow-2xl">
       <div className="shrink-0 bg-gradient-to-r from-[#2563EB] to-[#0D9488] text-white px-4 sm:px-6 py-4 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100 mb-0.5">
-            FundTracka Direct Pay Poster
-          </p>
-          <h3 className="font-display text-lg sm:text-xl font-bold leading-tight text-white break-words">
-            {org.name}
-          </h3>
-          {campaign && (
-            <p className="text-xs sm:text-sm text-white/85 mt-0.5 break-words">{campaign.title}</p>
+        <div className="flex items-center gap-3 min-w-0">
+          {org.logoUrl && (
+            <img
+              src={org.logoUrl}
+              alt={`${org.name} logo`}
+              className="w-11 h-11 rounded-xl bg-white object-contain p-1 shrink-0 shadow-sm"
+            />
           )}
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100 mb-0.5">
+              FundTracka Direct Pay Poster
+            </p>
+            <h3 className="font-display text-lg sm:text-xl font-bold leading-tight text-white break-words">
+              {org.name}
+            </h3>
+            {campaign && (
+              <p className="text-xs sm:text-sm text-white/85 mt-0.5 break-words">{campaign.title}</p>
+            )}
+          </div>
         </div>
         {onClose && (
           <button

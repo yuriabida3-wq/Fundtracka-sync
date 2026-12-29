@@ -160,6 +160,10 @@ export function OperatorCrmHub() {
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (!password) {
+      setAuthError('Please enter your operator password.');
+      return;
+    }
     try {
       const res = authStatus?.configured
         ? await loginOperatorApi(password)
@@ -169,7 +173,7 @@ export function OperatorCrmHub() {
       setAuthStatus({ configured: true, envOverride: Boolean(authStatus?.envOverride), authenticated: true });
       await loadAll();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed. Check your password and try again.');
     }
   };
 
@@ -310,21 +314,29 @@ export function OperatorCrmHub() {
               : 'Set your initial operator password (min 8 chars) to secure this hub. Set OPERATOR_PASSCODE in .env before deploying live.'}
           </p>
 
+          {authError && (
+            <div
+              role="alert"
+              className="mt-5 rounded-2xl border border-red-200 dark:border-red-800/80 bg-red-50 dark:bg-red-950/40 p-3.5 text-left"
+            >
+              <p className="text-xs font-bold text-red-900 dark:text-red-200">Access denied</p>
+              <p className="text-xs text-red-700 dark:text-red-300 mt-0.5 leading-relaxed">{authError}</p>
+            </div>
+          )}
+
           <form onSubmit={handleAuth} className="mt-6 space-y-4">
             <input
               type="password"
               required
               minLength={authStatus.configured ? 1 : 8}
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (authError) setAuthError(null);
+              }}
               placeholder={authStatus.configured ? 'Operator password' : 'Choose strong password (8+ chars)'}
               className={inputClass}
             />
-            {authError && (
-              <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl p-2.5">
-                {authError}
-              </p>
-            )}
             <button
               type="submit"
               className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"

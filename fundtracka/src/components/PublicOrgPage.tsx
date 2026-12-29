@@ -37,6 +37,8 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
 
   const [qrCampaign, setQrCampaign] = useState<Campaign | null | undefined>(undefined);
   const [checkoutCampaign, setCheckoutCampaign] = useState<Campaign | null>(null);
+  const [activeImageByCamp, setActiveImageByCamp] = useState<Record<string, number>>({});
+  const [expandedDescByCamp, setExpandedDescByCamp] = useState<Record<string, boolean>>({});
 
   // Checkout state
   const [amountKes, setAmountKes] = useState<number>(1000);
@@ -242,14 +244,25 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
       {/* Org Header Banner */}
       <section className="animate-ft-rise bg-gradient-to-br from-[#0B1026] via-[#132049] to-[#0D3B46] text-white rounded-3xl p-5 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6 shadow-xl overflow-hidden">
         <div className="max-w-2xl min-w-0">
-          <p className="text-xs font-semibold text-[#2DD4BF] mb-2 break-words">
-            {org.destination.shortCode.trim()
-              ? `${org.destination.type.toUpperCase()} ${org.destination.shortCode}${org.destination.accountNumber ? ` · Acc: ${org.destination.accountNumber}` : ''}`
-              : 'Setup Preview · Payout destination pending'}
-          </p>
-          <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight break-words">
-            {org.name}
-          </h1>
+          <div className="flex items-start gap-3.5 sm:gap-4">
+            {org.logoUrl && (
+              <img
+                src={org.logoUrl}
+                alt={`${org.name} logo`}
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white object-contain p-1.5 shrink-0 shadow-md"
+              />
+            )}
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#2DD4BF] mb-1.5 break-words">
+                {org.destination.shortCode.trim()
+                  ? `${org.destination.type.toUpperCase()} ${org.destination.shortCode}${org.destination.accountNumber ? ` · Acc: ${org.destination.accountNumber}` : ''}`
+                  : 'Setup Preview · Payout destination pending'}
+              </p>
+              <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight break-words">
+                {org.name}
+              </h1>
+            </div>
+          </div>
           <p className="mt-2.5 text-sm sm:text-base text-white/80 leading-relaxed break-words">
             {org.description}
           </p>
@@ -339,6 +352,18 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                   : null;
               const soldOut = seatsLeft === 0;
 
+              const campImages = Array.from(
+                new Set(
+                  (camp.imageUrls && camp.imageUrls.length > 0 ? camp.imageUrls : [camp.imageUrl])
+                    .map((u) => String(u || '').trim())
+                    .filter(Boolean)
+                )
+              ).slice(0, 3);
+              const activeImgIdx = Math.min(activeImageByCamp[camp.id] || 0, Math.max(0, campImages.length - 1));
+              const activeImgUrl = campImages[activeImgIdx] || camp.imageUrl;
+              const fullDesc = camp.description?.trim();
+              const isExpanded = Boolean(expandedDescByCamp[camp.id]);
+
               return (
                 <article
                   key={camp.id}
@@ -346,13 +371,45 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                   data-reveal-delay={((idx % 3) + 1) as 1 | 2 | 3}
                   className="ft-snap-card bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden grid grid-cols-1 sm:grid-cols-12 items-stretch shadow-xs hover:border-[#2563EB]/40 min-w-0"
                 >
-                  <div className="sm:col-span-5 h-52 sm:h-auto min-w-0 bg-slate-100 dark:bg-slate-800">
-                    <img
-                      src={camp.imageUrl}
-                      alt={camp.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
+                  <div className="sm:col-span-5 min-w-0 bg-slate-100 dark:bg-slate-800 flex flex-col">
+                    <div className="relative flex-1 min-h-[13rem] sm:min-h-[15rem] overflow-hidden">
+                      <img
+                        src={activeImgUrl}
+                        alt={`${camp.title} photo ${activeImgIdx + 1}`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                      {campImages.length > 1 && (
+                        <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-lg bg-[#070B19]/75 text-white text-[10px] font-bold font-mono-num">
+                          {activeImgIdx + 1} / {campImages.length}
+                        </span>
+                      )}
+                    </div>
+                    {campImages.length > 1 && (
+                      <div className="grid grid-cols-3 gap-1.5 p-2 bg-slate-50 dark:bg-[#0B1122] border-t border-slate-200 dark:border-slate-800">
+                        {campImages.map((imgUrl, imgIdx) => (
+                          <button
+                            key={`${camp.id}-thumb-${imgIdx}`}
+                            type="button"
+                            aria-label={`View photo ${imgIdx + 1} of ${camp.title}`}
+                            onClick={() =>
+                              setActiveImageByCamp((prev) => ({ ...prev, [camp.id]: imgIdx }))
+                            }
+                            className={`h-12 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
+                              imgIdx === activeImgIdx
+                                ? 'border-[#2563EB] opacity-100'
+                                : 'border-transparent opacity-65 hover:opacity-100'
+                            }`}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="sm:col-span-7 min-w-0 p-5 sm:p-6 flex flex-col">
                     <p className="text-xs font-bold text-[#2563EB] dark:text-[#60A5FA] break-words">
@@ -367,9 +424,38 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                     <h3 className="font-display text-xl font-bold text-[#0B1026] dark:text-white mt-1 break-words">
                       {camp.title}
                     </h3>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed flex-1 break-words">
-                      {camp.summary}
-                    </p>
+                    <div className="mt-1.5 flex-1 space-y-1.5">
+                      {camp.summary && (
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                          {camp.summary}
+                        </p>
+                      )}
+                      {fullDesc && fullDesc !== camp.summary?.trim() && (
+                        <div>
+                          <p
+                            className={`text-xs text-slate-500 dark:text-slate-400 leading-relaxed whitespace-pre-line break-words ${
+                              isExpanded ? '' : 'line-clamp-2'
+                            }`}
+                          >
+                            {fullDesc}
+                          </p>
+                          {fullDesc.length > 110 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDescByCamp((prev) => ({
+                                  ...prev,
+                                  [camp.id]: !prev[camp.id],
+                                }))
+                              }
+                              className="mt-1 text-[11px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                            >
+                              {isExpanded ? 'Show less' : 'Read full details'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     {(isTicket || (camp.unitsList && camp.unitsList.length > 0)) && (
                       <div className="mt-3 text-xs text-slate-500 dark:text-slate-400 space-y-1">

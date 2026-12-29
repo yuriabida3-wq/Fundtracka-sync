@@ -47,12 +47,23 @@ async function request<T>(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const res = await fetch(`/api/v1${path}`, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new Error('Cannot reach FundTracka servers right now. Check your internet connection and try again.');
+  }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
+    if (res.status === 429) {
+      throw new Error(String(data.error || 'Too many attempts. Please wait a minute and try again.'));
+    }
+    if (res.status >= 500) {
+      throw new Error(String(data.error || 'Server error while processing your request. Please try again shortly.'));
+    }
     throw new Error(String(data.error || `Request failed (${res.status})`));
   }
   return data as T;
@@ -151,9 +162,9 @@ export function registerOrganization(payload: Record<string, unknown>) {
 }
 
 export function loginOrg(email: string, password: string) {
-  return request<{ token: string; user: OrgUser; organization: Organization }>('/auth/login', {
+  return request<{ token: string; user: OrgUser; organization?: Organization; org?: Organization }>('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email: email.trim(), password }),
   });
 }
 

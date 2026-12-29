@@ -1199,13 +1199,18 @@ async function startServer() {
   );
 
   api.post('/auth/login', rateLimit(15, 60_000), (req, res) => {
-    const { email, password } = req.body || {};
-    const result = loginOrgUser(String(email || ''), String(password || ''));
-    if (!result) {
-      res.status(401).json({ error: 'Invalid email or password.' });
+    const email = String(req.body?.email || '').trim();
+    const password = String(req.body?.password || '');
+    if (!email || !password) {
+      res.status(400).json({ error: 'Please enter both your email address and password.' });
       return;
     }
-    res.json(result);
+    const result = loginOrgUser(email, password);
+    if (!result) {
+      res.status(401).json({ error: 'Incorrect email or password. Double-check your details and try again.' });
+      return;
+    }
+    res.json({ ...result, organization: result.org });
   });
 
   api.post('/auth/logout', (req, res) => {
@@ -1223,6 +1228,18 @@ async function startServer() {
     res.json({ organization: org, user });
   });
 
+  function requireActivePlan(orgId: string, res: express.Response): boolean {
+    const org = getOrganizationById(orgId);
+    if (!org || org.planStatus !== 'active') {
+      res.status(403).json({
+        error: 'An active FundTracka plan is required to access this feature. Choose and pay for a plan in Setup (starting at KES 800) to unlock your workspace.',
+        code: 'PLAN_REQUIRED',
+      });
+      return false;
+    }
+    return true;
+  }
+
   /* ---------- Org Dashboard Routes ---------- */
   api.get('/dashboard/overview', requireOrgAuth, (req, res) => {
     const org = getOrganizationById(req.sessionOrgId!);
@@ -1230,13 +1247,14 @@ async function startServer() {
       res.status(404).json({ error: 'Organization not found.' });
       return;
     }
+    const isPlanActive = org.planStatus === 'active';
     const campaigns = listCampaigns(org.id, true);
-    const tickets = listTicketsForOrg(org.id);
-    const expenses = listExpenses(org.id);
-    const transactions = listTransactions(org.id);
-    const ledger = listWalletLedger(org.id);
-    const whatsappLogs = listWhatsAppLogs(org.id);
-    const team = listOrgTeam(org.id);
+    const tickets = isPlanActive ? listTicketsForOrg(org.id) : [];
+    const expenses = isPlanActive ? listExpenses(org.id) : [];
+    const transactions = isPlanActive ? listTransactions(org.id) : [];
+    const ledger = isPlanActive ? listWalletLedger(org.id) : [];
+    const whatsappLogs = isPlanActive ? listWhatsAppLogs(org.id) : [];
+    const team = isPlanActive ? listOrgTeam(org.id) : [];
     res.json({
       organization: org,
       campaigns,
@@ -1256,7 +1274,12 @@ async function startServer() {
       res.status(403).json({ error: 'Only Owner, Director, or authorized managers can update settings.' });
       return;
     }
-    const updated = updateOrganization(req.sessionOrgId!, req.body || {});
+    const patch = req.body || {};
+    if (patch.logoUrl !== undefined && String(patch.logoUrl).trim() !== '' && !isSafeImageUrl(String(patch.logoUrl))) {
+      res.status(400).json({ error: 'Logo URL must use https:// or an uploaded image.' });
+      return;
+    }
+    const updated = updateOrganization(req.sessionOrgId!, patch);
     res.json({ organization: updated });
   });
 
@@ -1314,6 +1337,18 @@ async function startServer() {
       res.status(400).json({ error: 'Image URL must use https:// or an uploaded studio image.' });
       return;
     }
+    if (Array.isArray(body.imageUrls)) {
+      if (body.imageUrls.length > 3) {
+        res.status(400).json({ error: 'You can upload up to 3 images per item.' });
+        return;
+      }
+      for (const u of body.imageUrls) {
+        if (u && !isSafeImageUrl(String(u))) {
+          res.status(400).json({ error: 'Each image URL must use https:// or an uploaded image.' });
+          return;
+        }
+      }
+    }
     const campaign = upsertCampaign(req.sessionOrgId!, body);
     res.status(body.id ? 200 : 201).json({ campaign });
   });
@@ -1334,6 +1369,7 @@ async function startServer() {
 
   /* ---------- Expenses CRUD ---------- */
   api.post('/dashboard/expenses', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (!user || user.permissions.readOnly || !user.permissions.recordExpenses) {
       res.status(403).json({ error: 'Your leader has not granted permission to record expenses.' });
@@ -1357,6 +1393,7 @@ async function startServer() {
   });
 
   api.delete('/dashboard/expenses/:id', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (!user || user.permissions.readOnly || !user.permissions.recordExpenses) {
       res.status(403).json({ error: 'You do not have permission to delete expenses.' });
@@ -1373,7 +1410,11 @@ async function startServer() {
   // Upload campaign photo (strict base64 + binary magic-byte validated)
   api.post('/dashboard/media/upload', requireOrgAuth, (req, res) => {
     const user = getOrgUserById(req.sessionUserId!);
-    if (!user || user.permissions.readOnly || !user.permissions.manageCampaigns) {
+    const canUpload =
+      user &&
+      !user.permissions.readOnly &&
+      (user.permissions.manageCampaigns || user.permissions.manageWallet || user.role === 'owner' || user.role === 'director');
+    if (!canUpload) {
       res.status(403).json({ error: 'Read-only account cannot upload images.' });
       return;
     }
@@ -1395,6 +1436,7 @@ async function startServer() {
 
   /* ---------- Door Scanner & Event Ticket Management (Strict Single-Use) ---------- */
   api.post('/dashboard/tickets/scan', requireOrgAuth, rateLimit(90, 60_000), (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (
       !user ||
@@ -1425,6 +1467,7 @@ async function startServer() {
   });
 
   api.post('/dashboard/tickets/:ticketId/void', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (
       !user ||
@@ -1444,6 +1487,7 @@ async function startServer() {
 
   // Team management (leader controls exact read-only / granular permissions)
   api.post('/dashboard/team', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (!user || (!user.permissions.manageTeam && user.role !== 'owner')) {
       res.status(403).json({ error: 'Only authorized leaders can add team accounts.' });
@@ -1470,6 +1514,7 @@ async function startServer() {
   });
 
   api.patch('/dashboard/team/:userId/permissions', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (!user || (!user.permissions.manageTeam && user.role !== 'owner')) {
       res.status(403).json({ error: 'Only the leader/owner can modify member access permissions.' });
@@ -1490,6 +1535,7 @@ async function startServer() {
   });
 
   api.delete('/dashboard/team/:userId', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
     const user = getOrgUserById(req.sessionUserId!);
     if (!user || (!user.permissions.manageTeam && user.role !== 'owner')) {
       res.status(403).json({ error: 'Only the primary Owner or authorized Director can remove team members.' });
@@ -1504,6 +1550,7 @@ async function startServer() {
     '/dashboard/wallet/topup',
     requireOrgAuth,
     asyncRoute(async (req, res) => {
+      if (!requireActivePlan(req.sessionOrgId!, res)) return;
       const user = getOrgUserById(req.sessionUserId!);
       const org = getOrganizationById(req.sessionOrgId!);
       if (!org || !user || user.permissions.readOnly || !user.permissions.manageWallet) {
@@ -1671,9 +1718,14 @@ async function startServer() {
   });
 
   api.post('/operator/auth/login', (req, res) => {
-    const token = loginOperator(String(req.body?.password || ''));
+    const password = String(req.body?.password || '');
+    if (!password) {
+      res.status(400).json({ error: 'Please enter the operator password.' });
+      return;
+    }
+    const token = loginOperator(password);
     if (!token) {
-      res.status(401).json({ error: 'Incorrect operator password.' });
+      res.status(401).json({ error: 'Incorrect operator password. Double-check and try again.' });
       return;
     }
     res.json({ token });

@@ -896,6 +896,7 @@ export function serializePublicOrganization(org: Organization): PublicOrganizati
     description: org.description,
     location: org.location,
     brandColor: org.brandColor,
+    ...(org.logoUrl ? { logoUrl: org.logoUrl } : {}),
     showPublicExpenses: org.showPublicExpenses,
     isLive,
     destination: {
@@ -1263,6 +1264,7 @@ export function updateOrganization(
       | 'description'
       | 'location'
       | 'brandColor'
+      | 'logoUrl'
       | 'whatsappEnabled'
       | 'whatsappTemplate'
       | 'showPublicExpenses'
@@ -1275,7 +1277,12 @@ export function updateOrganization(
   const db = ensureLoaded();
   const org = db.organizations.find((o) => o.id === orgId);
   if (!org) return null;
-  Object.assign(org, patch);
+  if (patch.logoUrl !== undefined) {
+    org.logoUrl = patch.logoUrl.trim() || undefined;
+  }
+  const rest = { ...patch };
+  delete rest.logoUrl;
+  Object.assign(org, rest);
   persistState();
   return org;
 }
@@ -1389,6 +1396,15 @@ function sanitizeUnitsList(raw: unknown): string[] | undefined {
   return clean.length > 0 ? clean : undefined;
 }
 
+function normalizeCampaignImages(inputUrls: unknown, fallbackUrl: string): string[] {
+  const list = Array.isArray(inputUrls)
+    ? inputUrls.map((u) => String(u || '').trim()).filter(Boolean)
+    : [];
+  const unique = Array.from(new Set(list)).slice(0, 3);
+  if (unique.length > 0) return unique;
+  return fallbackUrl ? [fallbackUrl] : [];
+}
+
 export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title: string }): Campaign {
   const db = ensureLoaded();
   const now = Date.now();
@@ -1404,7 +1420,13 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
     if (input.itemType !== undefined) existing.itemType = parsedItemType;
     existing.summary = String(input.summary ?? existing.summary).trim();
     existing.description = String(input.description ?? existing.description).trim();
-    existing.imageUrl = String(input.imageUrl ?? existing.imageUrl).trim() || '/images/church-project.jpg';
+    const fallbackImg = String(input.imageUrl ?? existing.imageUrl).trim() || '/images/church-project.jpg';
+    const nextImages =
+      input.imageUrls !== undefined
+        ? normalizeCampaignImages(input.imageUrls, fallbackImg)
+        : normalizeCampaignImages(existing.imageUrls, fallbackImg);
+    existing.imageUrls = nextImages;
+    existing.imageUrl = nextImages[0] || '/images/church-project.jpg';
     existing.pricingMode = input.pricingMode === 'fixed' ? 'fixed' : 'flexible';
     existing.unitAmountKes = Math.max(0, Math.round(Number(input.unitAmountKes ?? existing.unitAmountKes)));
     existing.suggestedAmountsKes =
@@ -1433,6 +1455,9 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
   }
 
   const capVal = Math.round(Number(input.ticketCapacity) || 0);
+  const defaultImg = parsedItemType === 'ticket' ? '/images/event-gathering.jpg' : '/images/church-project.jpg';
+  const createFallbackImg = String(input.imageUrl || defaultImg).trim() || defaultImg;
+  const createImages = normalizeCampaignImages(input.imageUrls, createFallbackImg);
   const campaign: Campaign = {
     id: makeId('cmp'),
     orgId,
@@ -1442,7 +1467,8 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
     itemType: parsedItemType,
     summary: String(input.summary || '').trim(),
     description: String(input.description || '').trim(),
-    imageUrl: String(input.imageUrl || (parsedItemType === 'ticket' ? '/images/event-gathering.jpg' : '/images/church-project.jpg')).trim(),
+    imageUrl: createImages[0] || defaultImg,
+    imageUrls: createImages,
     pricingMode: input.pricingMode === 'fixed' ? 'fixed' : 'flexible',
     unitAmountKes: Math.max(0, Math.round(Number(input.unitAmountKes ?? 1000))),
     suggestedAmountsKes:
