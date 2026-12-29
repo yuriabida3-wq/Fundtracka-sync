@@ -900,12 +900,12 @@ export function serializePublicOrganization(org: Organization): PublicOrganizati
     showPublicExpenses: org.showPublicExpenses,
     isLive,
     destination: {
-      type: org.destination.type,
-      providerName: org.destination.providerName,
-      shortCode: org.destination.shortCode,
-      accountNumber: org.destination.accountNumber,
-      accountName: org.destination.accountName,
-      channelStatus: org.destination.channelStatus,
+      type: org.destination?.type || 'till',
+      providerName: org.destination?.providerName || 'Safaricom M-Pesa',
+      shortCode: org.destination?.shortCode || '',
+      accountNumber: org.destination?.accountNumber,
+      accountName: org.destination?.accountName || org.name,
+      channelStatus: org.destination?.channelStatus || 'pending',
     },
     createdAtMs: org.createdAtMs,
   };
@@ -1277,12 +1277,43 @@ export function updateOrganization(
   const db = ensureLoaded();
   const org = db.organizations.find((o) => o.id === orgId);
   if (!org) return null;
-  if (patch.logoUrl !== undefined) {
-    org.logoUrl = patch.logoUrl.trim() || undefined;
+  if (patch.name !== undefined) {
+    const clean = String(patch.name).trim().slice(0, 120);
+    if (clean) org.name = clean;
   }
-  const rest = { ...patch };
-  delete rest.logoUrl;
-  Object.assign(org, rest);
+  if (
+    patch.category === 'church' ||
+    patch.category === 'landlord' ||
+    patch.category === 'event' ||
+    patch.category === 'business'
+  ) {
+    org.category = patch.category;
+  }
+  if (patch.tagline !== undefined) org.tagline = String(patch.tagline).trim().slice(0, 200);
+  if (patch.description !== undefined) org.description = String(patch.description).trim().slice(0, 2000);
+  if (patch.location !== undefined) org.location = String(patch.location).trim().slice(0, 120);
+  if (patch.brandColor !== undefined) {
+    const color = String(patch.brandColor).trim();
+    if (/^#[0-9a-fA-F]{3,8}$/.test(color)) org.brandColor = color;
+  }
+  if (patch.logoUrl !== undefined) {
+    org.logoUrl = String(patch.logoUrl).trim() || undefined;
+  }
+  if (patch.whatsappEnabled !== undefined) org.whatsappEnabled = Boolean(patch.whatsappEnabled);
+  if (patch.whatsappTemplate !== undefined) {
+    org.whatsappTemplate = String(patch.whatsappTemplate).trim().slice(0, 600);
+  }
+  if (patch.showPublicExpenses !== undefined) {
+    org.showPublicExpenses = Boolean(patch.showPublicExpenses);
+  }
+  if (patch.contactPhone !== undefined) org.contactPhone = String(patch.contactPhone).trim().slice(0, 40);
+  if (patch.contactEmail !== undefined) org.contactEmail = String(patch.contactEmail).trim().slice(0, 160);
+  if (patch.lowBalanceThresholdKes !== undefined) {
+    const threshold = Math.round(Number(patch.lowBalanceThresholdKes));
+    if (Number.isFinite(threshold) && threshold >= 0 && threshold <= 100000) {
+      org.lowBalanceThresholdKes = threshold;
+    }
+  }
   persistState();
   return org;
 }
@@ -1427,7 +1458,9 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
         : normalizeCampaignImages(existing.imageUrls, fallbackImg);
     existing.imageUrls = nextImages;
     existing.imageUrl = nextImages[0] || '/images/church-project.jpg';
-    existing.pricingMode = input.pricingMode === 'fixed' ? 'fixed' : 'flexible';
+    if (input.pricingMode !== undefined) {
+      existing.pricingMode = input.pricingMode === 'fixed' ? 'fixed' : 'flexible';
+    }
     existing.unitAmountKes = Math.max(0, Math.round(Number(input.unitAmountKes ?? existing.unitAmountKes)));
     existing.suggestedAmountsKes =
       Array.isArray(input.suggestedAmountsKes) && input.suggestedAmountsKes.length > 0
@@ -2026,7 +2059,7 @@ export function finalizeTransactionPaid(
       amountKes: tx.grossAmountKes,
       balanceAfterKes: org.walletBalanceKes,
       reference: tx.mpesaReceipt || tx.reference,
-      note: 'Service wallet M-Pesa top-up verified via Nagato',
+      note: `Service wallet M-Pesa top-up verified${tx.mode === 'nagato' ? ' via Nagato' : ' (sandbox)'}`,
       createdAtMs: Date.now(),
     });
     persistState();

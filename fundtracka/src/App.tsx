@@ -2,7 +2,7 @@ import { Component, type ComponentType, lazy, type ReactNode, Suspense, useCallb
 import { JourneyProgressBar } from './components/JourneyProgressBar';
 import { LandingPage } from './components/LandingPage';
 import { AppRoute, ThemeMode, TopBar } from './components/TopBar';
-import { fetchPricingSettings } from './services/api';
+import { fetchPricingSettings, setOrgToken } from './services/api';
 import { getGuideBySlug } from './utils/guides';
 import type { Organization, OrgUser, PlatformSettings } from './types/fundtracka';
 
@@ -47,37 +47,76 @@ function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ de
 
 class RouteErrorBoundary extends Component<
   { children: ReactNode },
-  { hasError: boolean; message: string }
+  { hasError: boolean; message: string; isChunkError: boolean }
 > {
-  state = { hasError: false, message: '' };
+  state = { hasError: false, message: '', isChunkError: false };
 
   static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error?.message || 'Unexpected display error.' };
+    return {
+      hasError: true,
+      message: error?.message || 'Unexpected display error.',
+      isChunkError: isChunkLoadError(error),
+    };
   }
 
   componentDidCatch(error: Error) {
     if (isChunkLoadError(error)) {
       tryReloadOnceForStaleChunk();
+    } else {
+      console.error('[FundTracka UI Error]', error);
     }
   }
 
   render() {
     if (this.state.hasError) {
+      if (this.state.isChunkError) {
+        return (
+          <main className="max-w-md mx-auto px-5 py-16 text-center space-y-4">
+            <h1 className="font-display text-2xl font-bold text-[#0B1026] dark:text-white">
+              Page update ready
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              A newer version of FundTracka was loaded. Refresh to continue cleanly.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
+            >
+              Refresh Page
+            </button>
+          </main>
+        );
+      }
       return (
         <main className="max-w-md mx-auto px-5 py-16 text-center space-y-4">
           <h1 className="font-display text-2xl font-bold text-[#0B1026] dark:text-white">
-            Page update ready
+            Something went wrong
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            A newer version of FundTracka was loaded. Refresh to continue cleanly.
+            This screen ran into an unexpected error. Refresh or return home to continue.
           </p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
-          >
-            Refresh Page
-          </button>
+          <p className="text-xs font-mono-num text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/70 rounded-xl px-3 py-2 break-words">
+            {this.state.message}
+          </p>
+          <div className="flex items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
+            >
+              Refresh Page
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.location.href = '/';
+              }}
+              className="px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold text-[#0B1026] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Go Home
+            </button>
+          </div>
         </main>
       );
     }
@@ -391,6 +430,7 @@ export default function App() {
   };
 
   const handleSignedOut = () => {
+    setOrgToken(null);
     setCurrentOrg(null);
     setCurrentUser(null);
     navigate({ name: 'home' });

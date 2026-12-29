@@ -1274,12 +1274,37 @@ async function startServer() {
       res.status(403).json({ error: 'Only Owner, Director, or authorized managers can update settings.' });
       return;
     }
-    const patch = req.body || {};
+    const patch = req.body && typeof req.body === 'object' ? req.body : {};
     if (patch.logoUrl !== undefined && String(patch.logoUrl).trim() !== '' && !isSafeImageUrl(String(patch.logoUrl))) {
       res.status(400).json({ error: 'Logo URL must use https:// or an uploaded image.' });
       return;
     }
-    const updated = updateOrganization(req.sessionOrgId!, patch);
+    if (
+      patch.category !== undefined &&
+      !['church', 'landlord', 'event', 'business'].includes(String(patch.category))
+    ) {
+      res.status(400).json({ error: 'Invalid organization category.' });
+      return;
+    }
+    const allowedPatch: Record<string, unknown> = {};
+    for (const key of [
+      'name',
+      'category',
+      'tagline',
+      'description',
+      'location',
+      'brandColor',
+      'logoUrl',
+      'whatsappEnabled',
+      'whatsappTemplate',
+      'showPublicExpenses',
+      'contactPhone',
+      'contactEmail',
+      'lowBalanceThresholdKes',
+    ]) {
+      if (patch[key] !== undefined) allowedPatch[key] = patch[key];
+    }
+    const updated = updateOrganization(req.sessionOrgId!, allowedPatch);
     res.json({ organization: updated });
   });
 
@@ -1498,6 +1523,10 @@ async function startServer() {
       res.status(400).json({ error: 'Name, email, and initial password are required.' });
       return;
     }
+    if (String(b.password).length < 6) {
+      res.status(400).json({ error: 'Initial password must be at least 6 characters.' });
+      return;
+    }
     const role =
       b.role === 'director' || b.role === 'treasurer' || b.role === 'auditor' || b.role === 'scanner'
         ? b.role
@@ -1541,7 +1570,11 @@ async function startServer() {
       res.status(403).json({ error: 'Only the primary Owner or authorized Director can remove team members.' });
       return;
     }
-    removeOrgMember(req.sessionOrgId!, String(req.params.userId));
+    const removed = removeOrgMember(req.sessionOrgId!, String(req.params.userId));
+    if (!removed) {
+      res.status(404).json({ error: 'Team member not found.' });
+      return;
+    }
     res.json({ ok: true });
   });
 
@@ -1953,11 +1986,25 @@ async function startServer() {
   app.use('/api/v1', api);
 
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const statusCode =
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON payload.' });
+      return;
+    }
+    const explicitStatus =
       err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
         ? (err as Error & { statusCode: number }).statusCode
-        : 400;
-    const message = err instanceof Error ? err.message : 'Unexpected server error.';
+        : undefined;
+    if (explicitStatus && explicitStatus >= 400 && explicitStatus < 500) {
+      res.status(explicitStatus).json({ error: err instanceof Error ? err.message : 'Request rejected.' });
+      return;
+    }
+    if (err instanceof Error && (err.message.includes('already') || err.message.includes('not found') || err.message.includes('Cannot remove') || err.message.includes('Primary owner'))) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    console.error('[FundTracka API Error]', err);
+    const statusCode = explicitStatus || 500;
+    const message = statusCode >= 500 ? 'Unexpected server error. Please try again.' : err instanceof Error ? err.message : 'Request failed.';
     res.status(statusCode).json({ error: message });
   });
 

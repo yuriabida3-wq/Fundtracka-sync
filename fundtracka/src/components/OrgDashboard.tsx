@@ -44,6 +44,7 @@ import {
   payOrgPlanApi,
   removeTeamMemberApi,
   saveCampaignApi,
+  setOrgToken,
   topUpWalletApi,
   updateMemberPermissionsApi,
   updateOrgDestinationApi,
@@ -279,6 +280,8 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [team, setTeam] = useState<OrgUser[]>([]);
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrorIsAuth, setLoadErrorIsAuth] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Filters & modals
@@ -358,35 +361,47 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
   const loadData = async () => {
     setLoading(true);
+    setLoadError(null);
+    setLoadErrorIsAuth(false);
     try {
       const res = await fetchDashboardOverview();
+      if (!res?.organization) {
+        throw new Error('Could not load your organization workspace.');
+      }
+      const dest = res.organization.destination || {
+        type: 'till' as DestinationType,
+        providerName: 'Safaricom M-Pesa',
+        shortCode: '',
+        accountName: res.organization.name,
+        channelStatus: 'pending' as const,
+      };
       setOrg(res.organization);
-      setCampaigns(res.campaigns);
+      setCampaigns(res.campaigns || []);
       setTickets(res.tickets || []);
       setExpenses(res.expenses || []);
-      setTransactions(res.transactions);
-      setLedger(res.ledger);
-      setWaLogs(res.whatsappLogs);
-      setTeam(res.team);
+      setTransactions(res.transactions || []);
+      setLedger(res.ledger || []);
+      setWaLogs(res.whatsappLogs || []);
+      setTeam(res.team || []);
       setSettings(res.settings);
-      setWaEnabledDraft(res.organization.whatsappEnabled);
-      setWaTemplateDraft(res.organization.whatsappTemplate);
+      setWaEnabledDraft(Boolean(res.organization.whatsappEnabled));
+      setWaTemplateDraft(res.organization.whatsappTemplate || '');
       setShowPublicExpensesDraft(Boolean(res.organization.showPublicExpenses));
-      setDestTypeDraft(res.organization.destination.type);
-      setDestShortCodeDraft(res.organization.destination.shortCode);
-      setDestAccountDraft(res.organization.destination.accountNumber || '');
-      setDestNameDraft(res.organization.destination.accountName);
-      setPlanChoice(res.organization.planType);
+      setDestTypeDraft(dest.type || 'till');
+      setDestShortCodeDraft(dest.shortCode || '');
+      setDestAccountDraft(dest.accountNumber || '');
+      setDestNameDraft(dest.accountName || res.organization.name);
+      setPlanChoice(res.organization.planType || 'monthly_1200');
 
       if (!initialTabPicked) {
         setInitialTabPicked(true);
         const needsSetup =
-          !res.organization.destination.shortCode.trim() || res.organization.planStatus !== 'active';
+          !(dest.shortCode || '').trim() || res.organization.planStatus !== 'active';
         if (res.organization.planStatus !== 'active' || (currentUser.role !== 'scanner' && needsSetup)) {
           setTab('setup');
         }
       }
-      if (!setupActionKey && res.campaigns.length === 0 && !setupItemTitle) {
+      if (!setupActionKey && (res.campaigns || []).length === 0 && !setupItemTitle) {
         const defaultPreset = ACTION_PRESETS[0];
         setSetupActionKey(defaultPreset.key);
         setSetupItemTitle(defaultPreset.defaultTitle);
@@ -400,7 +415,11 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         setSetupItemPrompt(defaultPreset.defaultPrompt);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not load dashboard.');
+      const msg = err instanceof Error ? err.message : 'Could not load dashboard.';
+      const isAuthErr = /sign in|session expired|unauthorized|token|authentication/i.test(msg);
+      setLoadError(msg);
+      setLoadErrorIsAuth(isAuthErr);
+      showToast(msg);
     } finally {
       setLoading(false);
     }
@@ -448,10 +467,11 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
       if (txCampaignFilter !== 'all' && t.campaignId !== txCampaignFilter) return false;
       if (!q) return true;
       return (
-        t.payerName.toLowerCase().includes(q) ||
-        t.payerPhone.includes(q) ||
+        (t.payerName || '').toLowerCase().includes(q) ||
+        (t.payerPhone || '').includes(q) ||
         (t.mpesaReceipt || '').toLowerCase().includes(q) ||
-        (t.unitRef || '').toLowerCase().includes(q)
+        (t.unitRef || '').toLowerCase().includes(q) ||
+        (t.campaignTitle || '').toLowerCase().includes(q)
       );
     });
   }, [transactions, txSearch, txCampaignFilter]);
@@ -471,9 +491,9 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     const txRows = filteredTxs.map((t) => [
       'INCOME',
       new Date(t.createdAtMs).toISOString().slice(0, 16).replace('T', ' '),
-      `"${t.campaignTitle.replaceAll('"', '""')}"`,
-      `"${t.payerName.replaceAll('"', '""')}"`,
-      t.payerPhone,
+      `"${(t.campaignTitle || '').replaceAll('"', '""')}"`,
+      `"${(t.payerName || '').replaceAll('"', '""')}"`,
+      t.payerPhone || '',
       t.mpesaReceipt || t.reference,
       t.grossAmountKes,
       t.totalWalletFeeKes,
@@ -981,10 +1001,46 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     );
   }
 
-  if (!org) return null;
+  if (!org) {
+    return (
+      <main className="max-w-lg mx-auto px-5 py-16">
+        <div
+          role="alert"
+          className="bg-white dark:bg-[#0F1629] border border-red-200 dark:border-red-800/70 rounded-3xl p-7 text-center space-y-4 shadow-sm"
+        >
+          <h1 className="font-display text-2xl font-bold text-[#0B1026] dark:text-white">
+            {loadErrorIsAuth ? 'Session expired' : 'Could not open dashboard'}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {loadError || 'We could not load your organization workspace right now. Please try again or sign in again.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOrgToken(null);
+                onSignedOut();
+                onNavigate({ name: 'login' });
+              }}
+              className="px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold text-[#0B1026] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Sign In Again
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   const shareUrl = `${window.location.origin}/c/${encodeURIComponent(org.slug)}`;
-  const hasDestination = Boolean(org.destination.shortCode.trim());
+  const hasDestination = Boolean((org.destination?.shortCode || '').trim());
   const isPlanActive = org.planStatus === 'active';
   const isOrgLive = isPlanActive && hasDestination;
   const effectiveTab: DashTab = !isPlanActive ? 'setup' : tab;
@@ -1053,7 +1109,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
             <button
               type="button"
               onClick={() => {
-                void logoutOrg();
+                void logoutOrg().catch(() => undefined);
                 onSignedOut();
               }}
               aria-label="Sign Out"
@@ -1115,7 +1171,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           <button
             type="button"
             onClick={() => {
-              void logoutOrg();
+              void logoutOrg().catch(() => undefined);
               onSignedOut();
             }}
             className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-red-600 cursor-pointer"
@@ -1245,7 +1301,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
                     className="sr-only"
-                    disabled={uploadingLogo || currentUser.permissions.readOnly}
+                    disabled={uploadingLogo || myPerms.readOnly}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) void handleLogoUpload(file);
@@ -1253,7 +1309,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     }}
                   />
                 </label>
-                {org.logoUrl && !currentUser.permissions.readOnly && (
+                {org.logoUrl && !myPerms.readOnly && (
                   <button
                     type="button"
                     disabled={uploadingLogo}
@@ -2457,9 +2513,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           <button
                             type="button"
                             onClick={async () => {
-                              await deleteCampaignApi(c.id);
-                              await loadData();
-                              showToast('Item removed.');
+                              try {
+                                await deleteCampaignApi(c.id);
+                                await loadData();
+                                showToast('Item removed.');
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'Unable to remove item.');
+                              }
                             }}
                             aria-label="Delete item"
                             className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
@@ -3194,9 +3254,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           <button
                             type="button"
                             onClick={async () => {
-                              await removeTeamMemberApi(m.id);
-                              await loadData();
-                              showToast('Member removed.');
+                              try {
+                                await removeTeamMemberApi(m.id);
+                                await loadData();
+                                showToast('Member removed.');
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'Unable to remove team member.');
+                              }
                             }}
                             className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
                           >
@@ -3340,7 +3404,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
                     className="sr-only"
-                    disabled={uploadingLogo || currentUser.permissions.readOnly}
+                    disabled={uploadingLogo || myPerms.readOnly}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) void handleLogoUpload(file);
@@ -3348,7 +3412,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     }}
                   />
                 </label>
-                {org.logoUrl && !currentUser.permissions.readOnly && (
+                {org.logoUrl && !myPerms.readOnly && (
                   <button
                     type="button"
                     disabled={uploadingLogo}

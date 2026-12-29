@@ -62,6 +62,7 @@ export function OperatorCrmHub() {
   } | null>(null);
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<{
     orgCount: number;
@@ -148,13 +149,24 @@ export function OperatorCrmHub() {
     }
   };
 
-  useEffect(() => {
+  const checkAuthStatus = () => {
+    setStatusError(null);
     fetchOperatorAuthStatus()
       .then((status) => {
         setAuthStatus(status);
-        if (status.authenticated) void loadAll();
+        if (status.authenticated) {
+          void loadAll().catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Could not load Operator CRM data.');
+          });
+        }
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        setStatusError(err instanceof Error ? err.message : 'Could not reach the Operator CRM server.');
+      });
+  };
+
+  useEffect(() => {
+    checkAuthStatus();
   }, []);
 
   const handleAuth = async (e: React.FormEvent) => {
@@ -164,16 +176,22 @@ export function OperatorCrmHub() {
       setAuthError('Please enter your operator password.');
       return;
     }
+    let res: { token: string };
     try {
-      const res = authStatus?.configured
+      res = authStatus?.configured
         ? await loginOperatorApi(password)
         : await claimOperatorApi(password);
-      setOperatorToken(res.token);
-      setPassword('');
-      setAuthStatus({ configured: true, envOverride: Boolean(authStatus?.envOverride), authenticated: true });
-      await loadAll();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed. Check your password and try again.');
+      return;
+    }
+    setOperatorToken(res.token);
+    setPassword('');
+    setAuthStatus({ configured: true, envOverride: Boolean(authStatus?.envOverride), authenticated: true });
+    try {
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Signed in, but could not load CRM data. Tap Ping or refresh.');
     }
   };
 
@@ -290,6 +308,28 @@ export function OperatorCrmHub() {
     'w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] text-sm text-[#0B1026] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]';
 
   if (!authStatus) {
+    if (statusError) {
+      return (
+        <main className="max-w-md mx-auto px-5 py-16">
+          <div
+            role="alert"
+            className="bg-white dark:bg-[#0F1629] border border-red-200 dark:border-red-800/70 rounded-3xl p-7 text-center space-y-4"
+          >
+            <h1 className="font-display text-xl font-bold text-[#0B1026] dark:text-white">
+              Could not reach Operator CRM
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300">{statusError}</p>
+            <button
+              type="button"
+              onClick={checkAuthStatus}
+              className="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </main>
+      );
+    }
     return (
       <main className="max-w-md mx-auto px-5 py-20 text-center text-sm text-slate-500 dark:text-slate-400">
         Checking Operator CRM access...
@@ -821,9 +861,13 @@ export function OperatorCrmHub() {
                   <button
                     type="button"
                     onClick={async () => {
-                      await revokeCrmKeyApi(k.id);
-                      await loadAll();
-                      showToast('API key revoked.');
+                      try {
+                        await revokeCrmKeyApi(k.id);
+                        await loadAll();
+                        showToast('API key revoked.');
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'Could not revoke API key.');
+                      }
                     }}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:underline cursor-pointer"
                   >
@@ -1002,9 +1046,13 @@ export function OperatorCrmHub() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await adjustOrgWalletCrmApi(o.id, 500, 'CRM float credit (+KES 500)');
-                        await loadAll();
-                        showToast(`Credited KES 500 to ${o.name}.`);
+                        try {
+                          await adjustOrgWalletCrmApi(o.id, 500, 'CRM float credit (+KES 500)');
+                          await loadAll();
+                          showToast(`Credited KES 500 to ${o.name}.`);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Could not adjust wallet balance.');
+                        }
                       }}
                       className="text-xs font-bold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
                     >

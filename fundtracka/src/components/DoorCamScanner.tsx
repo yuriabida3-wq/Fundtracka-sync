@@ -197,11 +197,11 @@ export function DoorCamScanner({
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
       if (!q) return true;
       return (
-        t.shortCode.toLowerCase().includes(q) ||
-        t.code.toLowerCase().includes(q) ||
-        t.holderName.toLowerCase().includes(q) ||
-        t.holderPhone.includes(q) ||
-        t.campaignTitle.toLowerCase().includes(q)
+        (t.shortCode || '').toLowerCase().includes(q) ||
+        (t.code || '').toLowerCase().includes(q) ||
+        (t.holderName || '').toLowerCase().includes(q) ||
+        (t.holderPhone || '').includes(q) ||
+        (t.campaignTitle || '').toLowerCase().includes(q)
       );
     });
   }, [tickets, searchQuery, statusFilter]);
