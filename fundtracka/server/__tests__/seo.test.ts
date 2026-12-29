@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildSeoPage, sanitizePayParams } from '../seoPages';
+import type { Organization, PlatformSettings } from '../../src/types/fundtracka';
+
+const settings: PlatformSettings = {
+  eventPlanKes: 800,
+  monthlyPlanKes: 1200,
+  businessPlanKes: 2900,
+  whatsappUnitFeeKes: 1.5,
+  payheroWhatsappWholesaleKes: 0.7,
+  markupTiers: [],
+  siteContent: { supportEmail: 'support@fundtracka.store' },
+  updatedAtMs: 0,
+};
+
+const sampleOrg: Organization = {
+  id: 'org_1',
+  slug: 'karibu-shop',
+  name: 'Karibu Shop',
+  category: 'business',
+  tagline: 'Fresh local groceries',
+  description: 'Order and pay with M-Pesa.',
+  location: 'Nairobi',
+  planType: 'monthly_1200',
+  planStatus: 'active',
+  brandColor: '#2563EB',
+  destination: {
+    type: 'till',
+    providerName: 'Safaricom M-Pesa Buy Goods',
+    shortCode: '5482910',
+    accountName: 'Karibu Shop',
+    channelStatus: 'verified',
+  },
+  walletBalanceKes: 500,
+  lowBalanceThresholdKes: 100,
+  whatsappEnabled: false,
+  whatsappTemplate: '',
+  contactPhone: '0712345678',
+  contactEmail: 'secret@example.ke',
+  showPublicExpenses: false,
+  createdAtMs: 0,
+};
+
+test('Every public page renders real HTML with exactly one H1, unique title, description, and canonical', () => {
+  const routes = [
+    '/',
+    '/about',
+    '/contact',
+    '/pricing',
+    '/privacy',
+    '/guides',
+    '/guides/church-fundraising-mpesa-qr',
+    '/guides/track-rent-paid-by-mpesa',
+    '/tools/mpesa-qr-poster',
+    '/c/karibu-shop',
+  ];
+  const titles = new Set<string>();
+  const canonicals = new Set<string>();
+
+  for (const pathname of routes) {
+    const page = buildSeoPage({
+      pathname,
+      query: {},
+      baseUrl: 'https://fundtracka.store',
+      settings,
+      org: pathname.startsWith('/c/') ? sampleOrg : undefined,
+      orgCampaigns: [],
+      publicOrgs: [sampleOrg],
+    });
+    assert.equal(page.statusCode, 200, pathname);
+    assert.match(page.robots, /^index, follow/);
+    const h1Matches = page.bodyHtml.match(/<h1\b/gi) || [];
+    assert.equal(h1Matches.length, 1, `Expected 1 H1 on ${pathname}, got ${h1Matches.length}`);
+    assert.ok(page.description.length >= 60, `Description too short on ${pathname}`);
+    assert.equal(titles.has(page.title), false, `Duplicate title on ${pathname}`);
+    assert.equal(canonicals.has(page.canonical), false, `Duplicate canonical on ${pathname}`);
+    titles.add(page.title);
+    canonicals.add(page.canonical);
+  }
+});
+
+test('Guide pages include direct answer, steps, FAQs, tool & /start links, and AEO JSON-LD', () => {
+  const pricing = buildSeoPage({ pathname: '/pricing', query: {}, baseUrl: 'https://fundtracka.store', settings });
+  assert.match(pricing.bodyHtml, /Free to sign up\. Paid plans start at KES 800\./);
+
+  const home = buildSeoPage({ pathname: '/', query: {}, baseUrl: 'https://fundtracka.store', settings });
+  assert.match(home.bodyHtml, /Sign Up Free/);
+  assert.match(home.bodyHtml, /Free to sign up\. Paid plans start at KES 800\./);
+
+  for (const pathname of ['/guides/church-fundraising-mpesa-qr', '/guides/track-rent-paid-by-mpesa']) {
+    const page = buildSeoPage({ pathname, query: {}, baseUrl: 'https://fundtracka.store', settings });
+    assert.match(page.bodyHtml, /Short Answer/);
+    assert.match(page.bodyHtml, /Common Questions/);
+    assert.match(page.bodyHtml, /Free to sign up\. Paid plans start at KES 800\./);
+    assert.match(page.bodyHtml, /href="\/tools\/mpesa-qr-poster"/);
+    assert.match(page.bodyHtml, /href="\/start"/);
+    assert.ok(page.jsonLd);
+    const graph = (page.jsonLd as { '@graph': Array<{ '@type': string }> })['@graph'];
+    const types = graph.map((item) => item['@type']);
+    assert.ok(types.includes('Article'));
+    assert.ok(types.includes('HowTo'));
+    assert.ok(types.includes('FAQPage'));
+    assert.ok(types.includes('BreadcrumbList'));
+  }
+});
+
+test('Private routes and unknown pages return noindex, and unknown org returns 404', () => {
+  for (const pathname of ['/dashboard', '/operator', '/login', '/start', '/onboarding', '/pay']) {
+    const page = buildSeoPage({ pathname, query: {}, baseUrl: 'https://fundtracka.store', settings });
+    assert.equal(page.robots, 'noindex, nofollow', pathname);
+  }
+  const missing = buildSeoPage({
+    pathname: '/c/does-not-exist',
+    query: {},
+    baseUrl: 'https://fundtracka.store',
+    settings,
+  });
+  assert.equal(missing.statusCode, 404);
+  assert.equal(missing.robots, 'noindex, nofollow');
+
+  const draftOrg: Organization = {
+    ...sampleOrg,
+    slug: 'draft-shop',
+    planStatus: 'trial',
+    destination: { ...sampleOrg.destination, shortCode: '' },
+  };
+  const draftPage = buildSeoPage({
+    pathname: '/c/draft-shop',
+    query: {},
+    baseUrl: 'https://fundtracka.store',
+    settings,
+    org: draftOrg,
+    orgCampaigns: [],
+  });
+  assert.equal(draftPage.statusCode, 200);
+  assert.equal(draftPage.robots, 'noindex, nofollow');
+  assert.match(draftPage.bodyHtml, /Setup Preview Mode/i);
+});
+
+test('/pay route escapes untrusted query params and strips non-digits from code', () => {
+  const clean = sanitizePayParams({
+    name: '<script>alert(1)</script> Shop',
+    type: 'paybill',
+    code: '400-200abc',
+    acc: 'RENT" onmouseover="x',
+  });
+  assert.equal(clean.code, '400200');
+  const page = buildSeoPage({
+    pathname: '/pay',
+    query: { name: '<script>alert(1)</script> Shop', type: 'paybill', code: '400200', acc: 'RENT"1' },
+    baseUrl: 'https://fundtracka.store',
+    settings,
+  });
+  assert.equal(page.bodyHtml.includes('<script>'), false);
+  assert.match(page.bodyHtml, /&lt;script&gt;/);
+  assert.match(page.bodyHtml, /not an official Safaricom service/i);
+  assert.match(page.bodyHtml, /Powered by/);
+});

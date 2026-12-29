@@ -1,0 +1,504 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* New Electric Cobalt + Luminous Teal Palette */
+  --color-cobalt: #2563EB;
+  --color-cobalt-dark: #1D4ED8;
+  --color-cobalt-bright: #3B82F6;
+  --color-teal: #0D9488;
+  --color-teal-dark: #0F766E;
+  --color-teal-bright: #2DD4BF;
+  --color-ink: #0B1026;
+  --color-canvas: #F7F8FC;
+  --color-obsidian: #070B19;
+  --color-obsidian-card: #0F1629;
+}
+
+:root {
+  color-scheme: light;
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-family: var(--font-sans);
+  background-color: #F7F8FC;
+  color: #0B1026;
+}
+
+html.dark {
+  background-color: #070B19;
+  color: #F1F5F9;
+}
+
+body {
+  overflow-x: clip;
+  text-rendering: optimizeLegibility;
+  transition: background-color 220ms ease, color 220ms ease;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural grid background for hero */
+.ft-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(37, 99, 235, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 99, 235, 0.06) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.dark .ft-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(59, 130, 246, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(59, 130, 246, 0.08) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Smooth compositor-only animations */
+@keyframes ft-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ft-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ft-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -7px, 0); }
+}
+
+@keyframes ft-float-slow {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, 6px, 0); }
+}
+
+@keyframes ft-flow-packet {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+    opacity: 0;
+  }
+  18% { opacity: 1; }
+  82% { opacity: 1; }
+  100% {
+    transform: translate3d(420%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes ft-ring {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+@keyframes ft-check-pop {
+  0% {
+    transform: scale(0.55);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ft-drawer-in {
+  from {
+    transform: translate3d(24px, 0, 0);
+    opacity: 0;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ft-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+@keyframes ft-bar-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes ft-slide-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-ft-rise {
+  animation: ft-rise 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-ft-fade {
+  animation: ft-fade 0.35s ease-out both;
+}
+
+.animate-ft-float {
+  will-change: transform;
+  animation: ft-float 5.2s ease-in-out infinite;
+}
+
+.animate-ft-float-slow {
+  will-change: transform;
+  animation: ft-float-slow 6.4s ease-in-out infinite;
+}
+
+.animate-ft-packet {
+  will-change: transform, opacity;
+  animation: ft-flow-packet 2.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.animate-ft-ring {
+  animation: ft-ring 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-ft-check {
+  animation: ft-check-pop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-ft-drawer {
+  animation: ft-drawer-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-ft-slide-up {
+  animation: ft-slide-up 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-ft-bar-grow {
+  transform-origin: left center;
+  animation: ft-bar-grow 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ft-shimmer-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.ft-shimmer-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: ft-shimmer 2.8s ease-in-out infinite;
+}
+
+.ft-stagger-1 { animation-delay: 50ms; }
+.ft-stagger-2 { animation-delay: 100ms; }
+.ft-stagger-3 { animation-delay: 150ms; }
+.ft-stagger-4 { animation-delay: 200ms; }
+
+/* Unmistakable, crisp GPU-composited scroll reveal snap system (0ms delay).
+ * Default state is visible (opacity: 1) for instant first paint & crawlers.
+ * Below-the-fold elements arm at opacity: 0 and play a clean keyframe snap
+ * immediately as they cross inside the visible viewport. */
+@keyframes ft-snap-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 42px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes ft-snap-card {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 44px, 0) scale(0.93);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes ft-snap-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-40px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ft-snap-right {
+  from {
+    opacity: 0;
+    transform: translate3d(40px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ft-snap-scale {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 32px, 0) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+[data-reveal] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+[data-reveal].ft-reveal-armed {
+  opacity: 0;
+  will-change: transform, opacity;
+  pointer-events: auto;
+}
+
+[data-reveal="up"].ft-reveal-armed {
+  transform: translate3d(0, 42px, 0) scale(0.975);
+}
+
+[data-reveal="card"].ft-reveal-armed {
+  transform: translate3d(0, 44px, 0) scale(0.93);
+}
+
+[data-reveal="left"].ft-reveal-armed {
+  transform: translate3d(-40px, 0, 0);
+}
+
+[data-reveal="right"].ft-reveal-armed {
+  transform: translate3d(40px, 0, 0);
+}
+
+[data-reveal="scale"].ft-reveal-armed {
+  transform: translate3d(0, 32px, 0) scale(0.92);
+}
+
+[data-reveal].is-inview {
+  opacity: 1;
+  animation-duration: 580ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-delay: 0ms;
+  animation-fill-mode: both;
+}
+
+[data-reveal="up"].is-inview.ft-reveal-animated {
+  animation-name: ft-snap-up;
+}
+
+[data-reveal="card"].is-inview.ft-reveal-animated {
+  animation-name: ft-snap-card;
+}
+
+[data-reveal="left"].is-inview.ft-reveal-animated {
+  animation-name: ft-snap-left;
+}
+
+[data-reveal="right"].is-inview.ft-reveal-animated {
+  animation-name: ft-snap-right;
+}
+
+[data-reveal="scale"].is-inview.ft-reveal-animated {
+  animation-name: ft-snap-scale;
+}
+
+/* Zero-delay policy: keep attributes inert so every element snaps immediately */
+[data-reveal-delay] {
+  animation-delay: 0ms !important;
+  transition-delay: 0ms !important;
+}
+
+/* Crisp tab / route view snap-in */
+@keyframes ft-snap-view {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.ft-snap-view {
+  animation: ft-snap-view 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Pointer-safe card hover + universal crisp active snap (no sticky touch hovers) */
+.ft-snap-card {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ft-snap-card:hover {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.ft-snap-card:active {
+  transform: translate3d(0, -1px, 0) scale(0.992);
+}
+
+/* Fast tactile press for primary actions */
+.ft-tap {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+
+.ft-tap:active {
+  transform: scale(0.98);
+}
+
+/* Subtle top journey scroll-progress hairline (transform-only) */
+.ft-journey-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 60;
+  pointer-events: none;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, #2563EB 0%, #0D9488 100%);
+  opacity: 0.92;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ft-rise,
+  .animate-ft-fade,
+  .animate-ft-float,
+  .animate-ft-float-slow,
+  .animate-ft-packet,
+  .animate-ft-ring,
+  .animate-ft-check,
+  .animate-ft-drawer,
+  .animate-ft-slide-up,
+  .animate-ft-bar-grow,
+  .ft-snap-view,
+  .ft-shimmer-track::after {
+    animation: none !important;
+  }
+
+  [data-reveal],
+  [data-reveal].ft-reveal-armed,
+  [data-reveal].is-inview,
+  [data-reveal].is-inview.ft-reveal-animated,
+  .ft-snap-card,
+  .ft-tap {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+    animation: none !important;
+    will-change: auto !important;
+  }
+
+  .ft-journey-bar {
+    display: none;
+  }
+}
+
+/* Clean print stylesheet for QR posters and treasurer accountability reports */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0b1026 !important;
+  }
+  .print-surface {
+    box-shadow: none !important;
+    border: 1px solid #d1d5db !important;
+  }
+}
+
+/* Custom cobalt/teal range slider */
+input[type="range"].ft-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: #DCE3F2;
+  border-radius: 999px;
+  outline: none;
+}
+
+.dark input[type="range"].ft-slider {
+  background: #223052;
+}
+
+input[type="range"].ft-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2563EB;
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].ft-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].ft-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2563EB;
+  border: 3px solid #FFFFFF;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
+  cursor: pointer;
+}

@@ -1,11 +1,23 @@
-<div align="center">
+# FundTracka
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+FundTracka is a direct-settlement M-Pesa payment portal, printable QR poster studio, single-use event ticket QR scanner, prepaid service wallet, and operator billing console (`fundtracka/`), with REST & webhook endpoints configured to connect to your external Nagato hub running on your VPS.
 
-  <h1>Built with AI Studio</h2>
+## Quick Start
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm run dev
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+Root `server.ts` starts FundTracka on port `3000`.
 
-</div>
+## Scripts
+
+- `npm run dev` — Start FundTracka on port `3000`
+- `npm run lint` — Type-check root launcher and FundTracka
+- `npm run build` — Build root launcher and FundTracka for production
+- `npm start` — Run built production bundle
+
+## VPS Deployment & External Nagato Integration
+
+- FundTracka VPS Deployment Runbook: [`fundtracka/deploy/DEPLOYMENT_RUNBOOK.md`](fundtracka/deploy/DEPLOYMENT_RUNBOOK.md)
+- Nagato Integration Guide: [`public/assets/aistudio/NAGATO_PLATFORM_INTEGRATION_GUIDE_265ac113.md`](public/assets/aistudio/NAGATO_PLATFORM_INTEGRATION_GUIDE_265ac113.md)

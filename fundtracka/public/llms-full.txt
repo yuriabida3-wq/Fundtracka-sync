@@ -1,0 +1,33 @@
+# FundTracka – Complete Platform Reference for Search & Answer Engines
+
+URL: https://fundtracka.store
+Region: Kenya (KES / Safaricom M-Pesa Buy Goods Till, Paybill, Bank settlement)
+
+## 1. Core Value Proposition
+FundTracka solves two major problems for Kenyan businesses, churches, landlords, and event organizers:
+1. **Settlement Trust**: Many payment tools hold collected funds in an intermediary wallet and delay payouts. FundTracka registers a direct payment channel for the organization's own Till, Paybill, or Bank account so 100% of customer M-Pesa payments arrive directly where they belong.
+2. **Accountability & Transparency**: Leaders can publish rich item/product/project pages with instant QR posters, give treasurers or staff separate accounts with exact permissions (such as Read-Only auditor/treasurer access), log operational expenses with receipt references, and export full Income − Expense = Net Remaining CSV reports.
+
+## 2. Supported Organization & Business Types
+- **Retail Shops, Salons, Pharmacies & Cafés**: Product catalogs, counter QR posters, instant WhatsApp receipts.
+- **Churches, Mosques & Community Ministries**: Tithes, building drives, live goal bars, elder/treasurer read-only oversight.
+- **Landlords & Property Managers**: Monthly rent, deposits, unit/house number references (`B14`), tenant receipt lookup.
+- **Events, Schools, Chamas & Agencies**: Fixed ticket tiers or flexible project contributions, printable PDF/CSV ledgers.
+
+## 3. Pricing & Prepaid Service Wallet
+- **Event Pass**: KES 800 one-time per campaign/event.
+- **Organization Plan**: KES 1,200/month (or KES 960/month billed annually, saving 20%) — unlimited links, campaigns, and team members.
+- **Business Pro**: KES 2,900/month (or KES 2,320/month billed annually, saving 20%) — multi-branch workflows, custom branded WhatsApp receipt copy, priority support.
+- **Prepaid Service Wallet**: Organizations top up from a minimum of **KES 200**. Transaction charges (tiered by amount) and optional WhatsApp receipt alerts (KES 1.50 per message, toggleable on/off in Overview, Wallet, or Settings) are deducted cleanly from this wallet so collected M-Pesa payouts stay intact.
+
+## 4. Security Architecture
+- Email OTP verification required on new organization registration.
+- Server-hashed credentials (`scrypt`) and in-memory session bearer tokens.
+- Server-enforced granular role permissions (`readOnly`, `manageCampaigns`, `recordExpenses`, `exportReports`, `manageWallet`, `manageTeam`).
+- Client-side photo compression (WebP/JPEG) for fast mobile uploads and fast checkout page loads.
+
+## 5. Frequently Asked Questions
+- **Does FundTracka touch or hold collected funds?** No. M-Pesa payments settle directly into the merchant's or organization's own Till, Paybill, or Bank account.
+- **Can a church pastor make a treasurer read-only?** Yes. Team permissions are granularly controlled by the owner.
+- **Can WhatsApp updates be turned off?** Yes, via a single toggle switch inside the Overview, Service Wallet, or Settings tabs.
+- **What is the minimum wallet top-up?** KES 200.

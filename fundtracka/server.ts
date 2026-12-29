@@ -1,0 +1,1981 @@
+import 'dotenv/config';
+import express, { NextFunction, Request, Response } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  autoRegisterPayHeroChannel,
+  dispatchStkPush,
+  dispatchWhatsAppReceipt,
+  getIntegrationConfig,
+  probeIntegrationHealth,
+  queryNagatoPaymentStatus,
+  registerPlatformBillingChannel,
+  syncTransactionToNagato,
+  verifyNagatoWebhookSignature,
+} from './server/integrations';
+import { buildOtpEmailTemplate } from './server/emailTemplates';
+import { buildSeoPage } from './server/seoPages';
+import { GUIDES } from './src/utils/guides';
+import {
+  addExpense,
+  addOrgMember,
+  adjustOrgWallet,
+  attachNagatoReference,
+  buildCrmOverview,
+  canAffordWhatsAppReceipt,
+  claimOperatorPassword,
+  clearEmailOtp,
+  consumeVerifiedEmailOtpToken,
+  createEmailOtp,
+  createPendingPlanPaymentTransaction,
+  createPendingTransaction,
+  createPendingWalletTopupTransaction,
+  deleteCampaign,
+  deleteExpense,
+  finalizeTransactionPaid,
+  findTransactionByReference,
+  getAvailableTicketSeats,
+  getCampaignById,
+  getDatabaseHealth,
+  getDatabaseMode,
+  getOperatorAuthStatus,
+  getOrganizationById,
+  getOrganizationBySlug,
+  getOrgUserById,
+  getPlatformSettings,
+  getPublicPlatformSettings,
+  getPublicTrackedTotalKes,
+  getTicketsForTransaction,
+  getTransactionById,
+  initStore,
+  isEmailRegistered,
+  isSlugAvailable,
+  issueCrmApiKey,
+  listCampaigns,
+  listCrmApiKeys,
+  listExpenses,
+  listOrganizations,
+  listOrgTeam,
+  listPublicEvents,
+  listTicketsForOrg,
+  listTransactions,
+  listWalletLedger,
+  listWhatsAppLogs,
+  loginOperator,
+  loginOrgUser,
+  markTransactionFailed,
+  recordWhatsAppCharge,
+  registerOrganizationAndOwner,
+  removeOrgMember,
+  resetDatabaseToCleanLiveState,
+  resolveSession,
+  revokeCrmApiKey,
+  revokeSession,
+  scanEventTicket,
+  serializePublicOrganization,
+  shutdownStore,
+  updateOrganization,
+  updateOrgDestination,
+  updateOrgMemberPermissions,
+  updatePlatformBillingChannel,
+  updatePlatformSettings,
+  upsertCampaign,
+  verifyCrmApiKey,
+  verifyEmailOtp,
+  voidEventTicket,
+} from './server/store';
+import {
+  calculateStkFeeBreakdown,
+  isValidKenyanPhone,
+  normalizeKenyanPhone,
+} from './src/utils/fees';
+
+declare global {
+  namespace Express {
+    interface Request {
+      rawBody?: Buffer;
+      authToken?: string;
+      sessionKind?: 'org' | 'operator';
+      sessionUserId?: string;
+      sessionOrgId?: string;
+    }
+  }
+}
+
+const PORT = Number(process.env.PORT || 3100);
+const isProduction = process.env.NODE_ENV === 'production';
+
+function extractBearer(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  return header.slice(7).trim() || undefined;
+}
+
+function attachAuth(req: Request, _res: Response, next: NextFunction) {
+  const token = extractBearer(req);
+  req.authToken = token;
+  const session = resolveSession(token);
+  if (session) {
+    req.sessionKind = session.kind;
+    req.sessionUserId = session.userId;
+    req.sessionOrgId = session.orgId;
+  }
+  next();
+}
+
+function requireOrgAuth(req: Request, res: Response, next: NextFunction) {
+  if (req.sessionKind !== 'org' || !req.sessionOrgId || !req.sessionUserId) {
+    res.status(401).json({ error: 'Please sign in to your organization dashboard.' });
+    return;
+  }
+  next();
+}
+
+function requireOperatorAuth(req: Request, res: Response, next: NextFunction) {
+  if (req.sessionKind !== 'operator') {
+    res.status(401).json({ error: 'Operator CRM sign-in required.' });
+    return;
+  }
+  next();
+}
+
+function requireCrmApiKey(req: Request, res: Response, next: NextFunction) {
+  const apiKey = String(req.headers['x-fundtracka-key'] || '').trim();
+  if (!verifyCrmApiKey(apiKey) && req.sessionKind !== 'operator') {
+    res.status(401).json({ error: 'Valid X-FundTracka-Key header or operator session required.' });
+    return;
+  }
+  next();
+}
+
+function asyncRoute(fn: (req: Request, res: Response) => Promise<void>) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res)).catch(next);
+  };
+}
+
+function isSafeImageUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return true;
+  if (s.startsWith('/images/') || s.startsWith('/uploads/')) return true;
+  try {
+    return new URL(s).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function inspectUploadedImage(
+  rawBase64: unknown,
+  claimedMimeType?: unknown
+): { ok: true; buffer: Buffer; mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; ext: '.jpg' | '.png' | '.webp' } | { ok: false; error: string } {
+  if (typeof rawBase64 !== 'string' || !rawBase64.trim()) {
+    return { ok: false, error: 'Upload a valid JPG, PNG, or WebP image.' };
+  }
+  const stripped = rawBase64
+    .trim()
+    .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+    .replace(/\s+/g, '');
+
+  if (!stripped || stripped.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
+    return { ok: false, error: 'Invalid base64-encoded image payload.' };
+  }
+
+  const buf = Buffer.from(stripped, 'base64');
+  if (buf.length < 12 || buf.length > 6 * 1024 * 1024) {
+    return { ok: false, error: 'Image must be a valid file smaller than 6 MB.' };
+  }
+
+  const headSnippet = buf.subarray(0, Math.min(512, buf.length)).toString('utf8').toLowerCase();
+  if (
+    headSnippet.includes('<svg') ||
+    headSnippet.includes('<?xml') ||
+    headSnippet.includes('<html') ||
+    headSnippet.includes('<script') ||
+    headSnippet.includes('<!doctype')
+  ) {
+    return { ok: false, error: 'Active markup or SVG payloads are not permitted.' };
+  }
+
+  let detected: { mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; ext: '.jpg' | '.png' | '.webp' } | null = null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    detected = { mimeType: 'image/jpeg', ext: '.jpg' };
+  } else if (
+    buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
+    detected = { mimeType: 'image/png', ext: '.png' };
+  } else if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    detected = { mimeType: 'image/webp', ext: '.webp' };
+  }
+
+  if (!detected) {
+    return { ok: false, error: 'File content does not match a valid JPG, PNG, or WebP signature.' };
+  }
+
+  const claimed = typeof claimedMimeType === 'string' ? claimedMimeType.trim().toLowerCase() : '';
+  if (claimed && claimed !== detected.mimeType) {
+    return { ok: false, error: 'Uploaded image content does not match declared MIME type.' };
+  }
+
+  return { ok: true, buffer: buf, mimeType: detected.mimeType, ext: detected.ext };
+}
+
+const rateBuckets = new Map<string, { count: number; resetAtMs: number }>();
+
+function rateLimit(maxRequests: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local')
+      .split(',')[0]
+      .trim();
+    const key = `${req.path}:${ip}`;
+    const now = Date.now();
+    const existing = rateBuckets.get(key);
+    if (!existing || now > existing.resetAtMs) {
+      rateBuckets.set(key, { count: 1, resetAtMs: now + windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= maxRequests) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
+async function deliverEmailOtpViaResend(email: string, code: string): Promise<boolean> {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = (process.env.OTP_FROM_EMAIL || 'noreply@fundtracka.store').trim();
+  if (!apiKey) return false;
+  const settings = getPlatformSettings();
+  const supportEmail = settings.siteContent?.supportEmail || 'support@fundtracka.store';
+  const appUrl = (process.env.APP_URL || 'https://fundtracka.store').trim();
+  const template = buildOtpEmailTemplate({
+    code,
+    expiresMinutes: 10,
+    recipientEmail: email,
+    supportEmail,
+    appUrl,
+  });
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: `FundTracka <${fromEmail}>`,
+      to: [email],
+      reply_to: supportEmail,
+      subject: template.subject,
+      text: template.text,
+      html: template.html,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    console.warn(`[otp] Resend rejected email delivery (HTTP ${res.status})`);
+  }
+  return res.ok;
+}
+
+function escapeHtmlAttr(input: string): string {
+  return input
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function buildDynamicHtml(
+  templateHtml: string,
+  req: Request
+): { html: string; statusCode: number } {
+  const hostBase = (process.env.APP_URL || `${req.protocol}://${req.get('host') || 'fundtracka.store'}`).replace(
+    /\/+$/,
+    ''
+  );
+  let slug = '';
+  if (req.path.startsWith('/c/')) {
+    try {
+      slug = decodeURIComponent(req.path.slice(3).split('/')[0] || '');
+    } catch {
+      slug = '';
+    }
+  }
+  const org = slug ? getOrganizationBySlug(slug) : undefined;
+  const orgCampaigns = org ? listCampaigns(org.id, true) : [];
+  const publicOrgs = req.path === '/' ? listOrganizations() : [];
+
+  const seo = buildSeoPage({
+    pathname: req.path,
+    query: (req.query || {}) as Record<string, unknown>,
+    baseUrl: hostBase,
+    settings: getPlatformSettings(),
+    org,
+    orgCampaigns,
+    publicOrgs,
+  });
+
+  const safeTitle = escapeHtmlAttr(seo.title);
+  const safeDesc = escapeHtmlAttr(seo.description);
+  const safeCanonical = escapeHtmlAttr(seo.canonical);
+  const safeRobots = escapeHtmlAttr(seo.robots);
+
+  const html = templateHtml
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="robots" content="${safeRobots}" />`
+    )
+    .replace(
+      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+      `<link rel="canonical" href="${safeCanonical}" />`
+    )
+    .replace(
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${safeCanonical}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${safeDesc}" />`
+    )
+    .replace(
+      '</head>',
+      () =>
+        seo.jsonLd
+          ? `<script type="application/ld+json">${JSON.stringify(seo.jsonLd).replace(/<\//g, '<\\/')}</script>\n  </head>`
+          : '</head>'
+    )
+    .replace('<div id="root"></div>', () => `<div id="root">${seo.bodyHtml}</div>`);
+
+  return { html, statusCode: seo.statusCode };
+}
+
+async function startServer() {
+  const dbMode = await initStore();
+  console.log(`FundTracka store initialized (${dbMode})`);
+
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  // Canonical domain redirect: www.fundtracka.store -> fundtracka.store
+  app.use((req, res, next) => {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostname = rawHost.replace(/:\d+$/, '');
+    if (hostname === 'www.fundtracka.store') {
+      res.redirect(301, `https://fundtracka.store${req.originalUrl || '/'}`);
+      return;
+    }
+    next();
+  });
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+  app.use(
+    express.json({
+      limit: '12mb',
+      verify: (req, _res, buf) => {
+        (req as Request).rawBody = buf;
+      },
+    })
+  );
+  app.use(attachAuth);
+
+  // Uploaded campaign photos directory
+  const APP_ROOT = process.env.FUNDTRACKA_ROOT
+    ? path.resolve(process.env.FUNDTRACKA_ROOT)
+    : process.cwd();
+  const UPLOADS_DIR = path.join(APP_ROOT, 'data', 'uploads');
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+  app.use(
+    '/uploads',
+    express.static(UPLOADS_DIR, {
+      maxAge: '14d',
+      setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff'),
+    })
+  );
+
+  // Dynamic robots.txt, sitemap.xml, and llms.txt / llms-full.txt (SEO + AEO)
+  app.get('/robots.txt', (_req, res) => {
+    const base = (process.env.APP_URL || 'https://fundtracka.store').replace(/\/+$/, '');
+    const disallowLines = [
+      'Disallow: /api/',
+      'Disallow: /operator',
+      'Disallow: /dashboard',
+      'Disallow: /login',
+      'Disallow: /start',
+      'Disallow: /onboarding',
+      'Disallow: /pay',
+    ];
+    const txt = [
+      'User-agent: *',
+      'Allow: /',
+      ...disallowLines,
+      '',
+      'User-agent: OAI-SearchBot',
+      'Allow: /',
+      ...disallowLines,
+      '',
+      'User-agent: ChatGPT-User',
+      'Allow: /',
+      ...disallowLines,
+      '',
+      'User-agent: PerplexityBot',
+      'Allow: /',
+      ...disallowLines,
+      '',
+      'User-agent: ClaudeBot',
+      'Allow: /',
+      ...disallowLines,
+      '',
+      'User-agent: Google-Extended',
+      'Allow: /',
+      ...disallowLines,
+      '',
+      `Sitemap: ${base}/sitemap.xml`,
+      `LLMs-Txt: ${base}/llms.txt`,
+    ].join('\n');
+    res.type('text/plain').send(txt);
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    const base = (process.env.APP_URL || 'https://fundtracka.store').replace(/\/+$/, '');
+    const staticPages = [
+      { path: '/', changefreq: 'weekly', priority: '1.0' },
+      { path: '/pricing', changefreq: 'monthly', priority: '0.9' },
+      { path: '/tools/mpesa-qr-poster', changefreq: 'monthly', priority: '0.9' },
+      { path: '/guides', changefreq: 'weekly', priority: '0.8' },
+      ...GUIDES.map((g) => ({ path: g.path, changefreq: 'monthly', priority: '0.8' })),
+      { path: '/about', changefreq: 'monthly', priority: '0.7' },
+      { path: '/contact', changefreq: 'monthly', priority: '0.6' },
+      { path: '/privacy', changefreq: 'yearly', priority: '0.5' },
+    ];
+    const staticUrls = staticPages
+      .map(
+        (p) =>
+          `  <url><loc>${escapeHtmlAttr(`${base}${p.path}`)}</loc><changefreq>${p.changefreq}</changefreq><priority>${p.priority}</priority></url>`
+      )
+      .join('\n');
+    const liveOrgs = listOrganizations().filter(
+      (o) => o.planStatus === 'active' && Boolean(o.destination.shortCode.trim())
+    );
+    const orgUrls = liveOrgs
+      .map(
+        (org) =>
+          `  <url><loc>${escapeHtmlAttr(`${base}/c/${encodeURIComponent(org.slug)}`)}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>`
+      )
+      .join('\n');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${staticUrls}\n${orgUrls}\n</urlset>`;
+    res.type('application/xml').send(xml);
+  });
+
+  app.get(['/llms.txt', '/llms-full.txt'], (req, res) => {
+    const base = (process.env.APP_URL || 'https://fundtracka.store').replace(/\/+$/, '');
+    const s = getPublicPlatformSettings();
+    const orgs = listOrganizations()
+      .filter((o) => o.planStatus === 'active' && Boolean(o.destination.shortCode.trim()))
+      .slice(0, 12)
+      .map((o) => `- [${o.name}](${base}/c/${encodeURIComponent(o.slug)}): ${o.tagline} (${o.location})`)
+      .join('\n');
+
+    if (req.path === '/llms.txt') {
+      res.type('text/markdown; charset=utf-8').send(
+        [
+          `# FundTracka (${base})`,
+          '',
+          `> Zero-custody M-Pesa payment links, printable QR code posters, live goal & expense tracking, and custom team accountability for businesses, churches, landlords, and events in Kenya.`,
+          '',
+          '## Key Facts',
+          '- **Direct Settlement**: Payments go directly into each organization’s own M-Pesa Buy Goods Till, Paybill, or Bank account.',
+          '- **Teams & Governance**: Unlimited team accounts with granular leader-controlled permissions, including Read-Only mode for treasurers/auditors.',
+          '- **Expenses & Reports**: Track raised income vs. expenses and export full CSV / print-ready accountability reports.',
+          `- **Plans**: Event Pass KES ${s.eventPlanKes}/event, Organization KES ${s.monthlyPlanKes}/mo, Business Pro KES ${s.businessPlanKes}/mo (Annual billing saves 20%).`,
+          `- **Event Ticketing & Door Scanner**: Included inside packages with zero per-ticket percentage cut (Free RSVP passes KES 0), KES 0 withdrawal fees, instant direct M-Pesa settlement, and built-in single-use QR gate scanner.`,
+          `- **Service Wallet & WhatsApp**: Prepaid service wallet (minimum top-up KES 200) covers tiered M-Pesa processing fees and optional WhatsApp receipts at KES ${s.whatsappUnitFeeKes.toFixed(2)}/msg (toggleable on/off).`,
+          '',
+          '## Guides & Tools',
+          `- [Free M-Pesa QR Poster Generator](${base}/tools/mpesa-qr-poster): Printable poster opening a mobile payment guide (not an official Safaricom QR).`,
+          `- [Pricing](${base}/pricing): Exact KES plans and tiered processing fee schedule.`,
+          ...GUIDES.map((g) => `- [${g.title}](${base}${g.path}): ${g.description}`),
+          '',
+          '## Public Directory Examples',
+          orgs,
+          '',
+          `- Full Details: ${base}/llms-full.txt`,
+          `- Sitemap: ${base}/sitemap.xml`,
+        ].join('\n')
+      );
+      return;
+    }
+
+    res.type('text/markdown; charset=utf-8').send(
+      [
+        `# FundTracka Complete Reference (${base})`,
+        '',
+        '## What FundTracka Does',
+        'FundTracka turns any Kenyan Till, Paybill, or Bank account into a shareable QR payment portal with instant M-Pesa STK checkout, branded digital receipts, single-use QR event tickets + live Door Cam Scanner, landlord unit rosters, optional WhatsApp confirmations, live goal progress bars, expense logging, and multi-user access permissions.',
+        '',
+        '## Pricing & Monetization',
+        `- Event Pass: KES ${s.eventPlanKes} per event (includes public event listing, single-use QR tickets & Door Cam Scanner — zero extra per-ticket percentage cut)`,
+        `- Organization: KES ${s.monthlyPlanKes}/month (20% discount annually)`,
+        `- Business Pro: KES ${s.businessPlanKes}/month (20% discount annually)`,
+        `- Prepaid Service Wallet: Minimum top-up KES 200; tiered per-transaction service fees (Free RSVP passes KES 0)`,
+        `- Optional WhatsApp Receipts: KES ${s.whatsappUnitFeeKes.toFixed(2)} per delivered message (can be paused anytime in Overview, Wallet, or Settings)`,
+        '',
+        '## Security',
+        '- Registration requires 6-digit Email OTP verification.',
+        '- Event QR tickets are cryptographically randomized and strictly single-use at gate scan.',
+        '- Passwords hashed server-side with scrypt; API keys hashed with SHA-256.',
+        '- Public responses never expose internal wholesale costs.',
+        '',
+        '## Active Public Organizations',
+        orgs,
+      ].join('\n')
+    );
+  });
+
+  const api = express.Router();
+
+  /* ---------- Public Health & Pricing ---------- */
+  api.get(
+    '/health',
+    asyncRoute(async (_req, res) => {
+      const [status, dbHealth] = await Promise.all([
+        probeIntegrationHealth(false, getPlatformSettings()),
+        getDatabaseHealth(),
+      ]);
+      const overallOk = status.ok && dbHealth.healthy;
+      res.status(overallOk ? 200 : 503).json({
+        ...status,
+        ok: overallOk,
+        databaseMode: dbHealth.mode,
+      });
+    })
+  );
+
+  api.get('/pricing', (_req, res) => {
+    res.json({ settings: getPublicPlatformSettings() });
+  });
+
+  api.get('/pricing/calculate', (req, res) => {
+    const amount = Number(req.query.amount || 0);
+    const settings = getPlatformSettings();
+    const breakdown = calculateStkFeeBreakdown(amount, settings.markupTiers);
+    res.json({
+      breakdown,
+      whatsappUnitFeeKes: settings.whatsappUnitFeeKes,
+    });
+  });
+
+  api.get('/slugs/check', (req, res) => {
+    const slug = String(req.query.slug || '');
+    res.json({ available: isSlugAvailable(slug) });
+  });
+
+  /* ---------- Public Stats, Showcase & Listed Events ---------- */
+  api.get('/public/events', (_req, res) => {
+    res.json({
+      events: listPublicEvents(),
+    });
+  });
+
+  api.get('/public/stats', (_req, res) => {
+    res.json({
+      totalTrackedKes: getPublicTrackedTotalKes(),
+      settings: getPublicPlatformSettings(),
+    });
+  });
+
+  api.get('/public/showcase', (_req, res) => {
+    const orgs = listOrganizations().filter(
+      (o) => o.planStatus === 'active' && Boolean(o.destination.shortCode.trim())
+    );
+    const showcase = orgs.slice(0, 6).map((org) => {
+      const campaigns = listCampaigns(org.id, false);
+      const totalRaisedKes = campaigns.reduce((sum, c) => sum + c.raisedAmountKes, 0);
+      const totalContributors = campaigns.reduce((sum, c) => sum + c.contributorCount, 0);
+      return {
+        org: serializePublicOrganization(org),
+        featuredCampaign: campaigns.find((c) => c.featured) || campaigns[0] || null,
+        totalRaisedKes,
+        totalContributors,
+        campaignCount: campaigns.length,
+      };
+    });
+    res.json({
+      showcase,
+      totalTrackedKes: getPublicTrackedTotalKes(),
+      settings: getPublicPlatformSettings(),
+    });
+  });
+
+  api.get('/public/orgs/:slug', (req, res) => {
+    const org = getOrganizationBySlug(String(req.params.slug || ''));
+    if (!org) {
+      res.status(404).json({ error: 'Organization page not found.' });
+      return;
+    }
+    const campaigns = listCampaigns(org.id, false);
+    const paidTxs = listTransactions(org.id).filter(
+      (t) => t.status === 'paid' && (!t.kind || t.kind === 'campaign_payment')
+    );
+    const orgExpenses = listExpenses(org.id);
+    const totalRaisedKes = campaigns.reduce((s, c) => s + c.raisedAmountKes, 0);
+    const totalExpensesKes = orgExpenses.reduce((s, e) => s + e.amountKes, 0);
+    res.json({
+      organization: serializePublicOrganization(org),
+      campaigns,
+      recentContributors: paidTxs.slice(0, 12).map((t) => ({
+        id: t.id,
+        payerName: t.payerName,
+        campaignTitle: t.campaignTitle,
+        amountKes: t.grossAmountKes,
+        verifiedAtMs: t.verifiedAtMs || t.createdAtMs,
+        unitRef: t.unitRef,
+      })),
+      stats: {
+        totalRaisedKes,
+        totalExpensesKes,
+        netBalanceKes: totalRaisedKes - totalExpensesKes,
+        totalTransactions: paidTxs.length,
+        totalContributors: campaigns.reduce((s, c) => s + c.contributorCount, 0),
+      },
+    });
+  });
+
+  /* ---------- Public Checkout & STK Push (plus Ticket QR Pass Issuance) ---------- */
+  api.post(
+    '/payments/initiate',
+    asyncRoute(async (req, res) => {
+      const { orgSlug, campaignId, amountKes, payerName, payerPhone, unitRef, quantity } = req.body || {};
+      const org = getOrganizationBySlug(String(orgSlug || ''));
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found.' });
+        return;
+      }
+      if (org.planStatus !== 'active' || !org.destination.shortCode.trim()) {
+        res.status(403).json({
+          error:
+            'This page is still in setup mode. The owner needs to connect their Till or Paybill and activate a plan before accepting live payments.',
+        });
+        return;
+      }
+      const campaign = getCampaignById(String(campaignId || ''));
+      if (!campaign || campaign.orgId !== org.id || !campaign.published) {
+        res.status(404).json({ error: 'Campaign not found or unpublished.' });
+        return;
+      }
+      const isTicket = campaign.itemType === 'ticket';
+      const qty = isTicket ? Math.max(1, Math.min(10, Math.round(Number(quantity) || 1))) : 1;
+      if (isTicket && campaign.ticketCapacity) {
+        const seats = getAvailableTicketSeats(campaign.id);
+        if (seats.remaining !== null && qty > seats.remaining) {
+          res.status(409).json({
+            error:
+              seats.remaining === 0
+                ? 'Sorry, all remaining tickets are currently reserved or sold out!'
+                : `Only ${seats.remaining} ticket(s) remaining.`,
+          });
+          return;
+        }
+      }
+
+      const isFreeTicket = isTicket && campaign.unitAmountKes === 0;
+      const cleanAmount = isFreeTicket
+        ? 0
+        : isTicket && campaign.pricingMode === 'fixed'
+        ? Math.round(campaign.unitAmountKes * qty)
+        : Math.round(Number(amountKes || 0));
+
+      if (!isFreeTicket && (!Number.isFinite(cleanAmount) || cleanAmount < 10 || cleanAmount > 500000)) {
+        res.status(400).json({ error: 'Enter an amount between KES 10 and KES 500,000.' });
+        return;
+      }
+      if (!isValidKenyanPhone(String(payerPhone || ''))) {
+        res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa number (07XX or 01XX).' });
+        return;
+      }
+
+      const cfg = getIntegrationConfig();
+      // In Nagato mode, ensure org's PayHero channel mapping exists before sending STK push
+      let activeOrg = org;
+      if (
+        !isFreeTicket &&
+        cfg.paymentMode === 'nagato' &&
+        (org.destination.channelStatus !== 'registered' || !org.destination.payheroChannelId)
+      ) {
+        const reg = await autoRegisterPayHeroChannel(org, org.destination);
+        activeOrg =
+          updateOrgDestination(org.id, {
+            ...org.destination,
+            payheroChannelId: reg.channelId || org.destination.payheroChannelId,
+            channelStatus: reg.status,
+            registeredAtMs: Date.now(),
+          }) || org;
+      }
+
+      const tx = createPendingTransaction({
+        org: activeOrg,
+        campaign,
+        payerName: String(payerName || 'Supporter'),
+        payerPhone: normalizeKenyanPhone(String(payerPhone)),
+        unitRef: unitRef ? String(unitRef).slice(0, 80) : undefined,
+        quantity: qty,
+        amountKes: cleanAmount,
+        mode: cfg.paymentMode,
+      });
+
+      // Free RSVP event tickets issue an instant verified single-use QR pass with zero fee!
+      if (isFreeTicket) {
+        const finalized = finalizeTransactionPaid(tx.id, `FREE-RSVP-${tx.reference.slice(-6)}`);
+        if (finalized?.capacityExceeded) {
+          res.status(409).json({ error: finalized.tx.failureReason || 'Event ticket capacity reached.' });
+          return;
+        }
+        let whatsappDetail: string | undefined;
+        if (finalized && finalized.org.whatsappEnabled && canAffordWhatsAppReceipt(finalized.org.id)) {
+          const wa = await dispatchWhatsAppReceipt({
+            org: finalized.org,
+            tx: finalized.tx,
+            tickets: finalized.tickets,
+          });
+          recordWhatsAppCharge(finalized.tx.id, wa.status, wa.messageText);
+          whatsappDetail = wa.detail;
+        }
+        res.status(201).json({
+          transaction: finalized?.tx || tx,
+          tickets: finalized?.tickets || [],
+          whatsappDetail,
+          stk: {
+            ok: true,
+            mode: cfg.paymentMode,
+            reference: tx.reference,
+            message: 'Free RSVP pass issued! Scan the QR ticket at the event gate.',
+          },
+        });
+        return;
+      }
+
+      try {
+        const stk = await dispatchStkPush({ org: activeOrg, tx });
+        if (stk.nagatoReference) {
+          attachNagatoReference(tx.id, stk.nagatoReference);
+        }
+        res.status(201).json({
+          transaction: getTransactionById(tx.id) || tx,
+          tickets: [],
+          stk,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to initiate M-Pesa prompt.';
+        markTransactionFailed(tx.id, msg);
+        res.status(502).json({ error: msg });
+      }
+    })
+  );
+
+  const nagatoPollCache = new Map<string, number>();
+
+  api.get(
+    '/payments/:txId/status',
+    asyncRoute(async (req, res) => {
+      const txId = String(req.params.txId || '');
+      let tx = getTransactionById(txId);
+      if (!tx) {
+        res.status(404).json({ error: 'Transaction not found.' });
+        return;
+      }
+
+      // Poll Nagato GET /api/v1/gateway/payments/:reference (throttled >= 2.5s per tx to avoid loops)
+      if (tx.status === 'pending' && tx.mode === 'nagato') {
+        const lastPoll = nagatoPollCache.get(tx.id) || 0;
+        if (Date.now() - lastPoll >= 2500) {
+          nagatoPollCache.set(tx.id, Date.now());
+          const remote = await queryNagatoPaymentStatus(tx.nagatoReference || tx.reference);
+          if (remote?.nagatoReference) {
+            attachNagatoReference(tx.id, remote.nagatoReference);
+          }
+          if (remote?.status === 'SUCCESS') {
+            const receipt =
+              remote.providerReference || remote.nagatoReference || `NGT-${tx.reference.slice(-6)}`;
+            const finalized = finalizeTransactionPaid(tx.id, receipt);
+            if (
+              finalized &&
+              !finalized.capacityExceeded &&
+              !finalized.alreadyFinalized &&
+              tx.kind !== 'wallet_topup' &&
+              tx.kind !== 'plan_payment'
+            ) {
+              if (finalized.org.whatsappEnabled && canAffordWhatsAppReceipt(finalized.org.id)) {
+                const wa = await dispatchWhatsAppReceipt({
+                  org: finalized.org,
+                  tx: finalized.tx,
+                  tickets: finalized.tickets,
+                });
+                recordWhatsAppCharge(finalized.tx.id, wa.status, wa.messageText);
+              }
+              await syncTransactionToNagato(finalized.org, finalized.tx);
+            }
+            tx = getTransactionById(tx.id) || tx;
+          } else if (remote?.status === 'FAILED' || remote?.status === 'CANCELLED') {
+            const reason =
+              remote.status === 'CANCELLED'
+                ? 'M-Pesa prompt was cancelled or timed out before PIN entry.'
+                : 'M-Pesa payment failed during processing.';
+            tx = markTransactionFailed(tx.id, reason) || tx;
+          }
+        }
+      }
+
+      res.json({ transaction: tx, tickets: getTicketsForTransaction(tx.id) });
+    })
+  );
+
+  // Sandbox confirmation only active when no live Nagato keys exist
+  api.post(
+    '/payments/:txId/confirm-sandbox',
+    asyncRoute(async (req, res) => {
+      const cfg = getIntegrationConfig();
+      if (cfg.paymentMode !== 'sandbox') {
+        res.status(403).json({ error: 'Sandbox confirmation is disabled while live Nagato gateway keys are active.' });
+        return;
+      }
+      const receipt = `SBX${Date.now().toString(36).toUpperCase()}`;
+      const result = finalizeTransactionPaid(String(req.params.txId || ''), receipt);
+      if (!result) {
+        res.status(404).json({ error: 'Transaction not found.' });
+        return;
+      }
+      if (result.capacityExceeded) {
+        res.status(409).json({ error: result.tx.failureReason || 'Event ticket capacity exceeded.' });
+        return;
+      }
+      let whatsappDetail: string | undefined;
+      if (
+        !result.alreadyFinalized &&
+        result.tx.kind !== 'wallet_topup' &&
+        result.tx.kind !== 'plan_payment' &&
+        result.org.whatsappEnabled &&
+        canAffordWhatsAppReceipt(result.org.id)
+      ) {
+        const wa = await dispatchWhatsAppReceipt({
+          org: result.org,
+          tx: result.tx,
+          tickets: result.tickets,
+        });
+        recordWhatsAppCharge(result.tx.id, wa.status, wa.messageText);
+        whatsappDetail = wa.detail;
+      }
+      const updated = getTransactionById(result.tx.id);
+      res.json({
+        transaction: updated,
+        tickets: result.tickets,
+        whatsappDetail,
+      });
+    })
+  );
+
+  // Signed Nagato Outbound Webhook (verified via HMAC-SHA256 + 5-min replay window per Nagato Guide §5.3)
+  api.post(
+    ['/webhooks/nagato', '/webhooks/payhero'],
+    asyncRoute(async (req, res) => {
+      const sigCheck = verifyNagatoWebhookSignature(
+        req.rawBody,
+        req.headers as Record<string, string | string[] | undefined>
+      );
+      if (!sigCheck.ok) {
+        res.status(sigCheck.status).json({ error: sigCheck.error });
+        return;
+      }
+
+      const payload = (req.body || {}) as Record<string, unknown>;
+      const txPayload =
+        payload.transaction && typeof payload.transaction === 'object'
+          ? (payload.transaction as Record<string, unknown>)
+          : payload.data && typeof payload.data === 'object'
+          ? (payload.data as Record<string, unknown>)
+          : payload;
+      const meta =
+        txPayload.raw_metadata && typeof txPayload.raw_metadata === 'object'
+          ? (txPayload.raw_metadata as Record<string, unknown>)
+          : txPayload.metadata && typeof txPayload.metadata === 'object'
+          ? (txPayload.metadata as Record<string, unknown>)
+          : {};
+
+      const candidates = [
+        meta.transaction_id,
+        txPayload.origin_external_reference,
+        txPayload.external_reference,
+        txPayload.nagato_reference,
+        payload.external_reference,
+        payload.nagato_reference,
+      ]
+        .map((v) => (v ? String(v).trim() : ''))
+        .filter(Boolean);
+
+      if (candidates.length === 0) {
+        res.status(400).json({ error: 'Missing transaction reference in Nagato webhook.' });
+        return;
+      }
+
+      let tx = undefined;
+      for (const ref of candidates) {
+        tx = findTransactionByReference(ref);
+        if (tx) break;
+      }
+      if (!tx) {
+        res.status(404).json({ error: 'Transaction reference not found.' });
+        return;
+      }
+
+      const eventType = String(
+        payload.eventType || payload.event || req.headers['x-nagato-event'] || ''
+      ).toLowerCase();
+      const remoteStatus = String(txPayload.status || '').toUpperCase();
+
+      if (eventType === 'payment.success' || remoteStatus === 'SUCCESS') {
+        const receipt = String(
+          txPayload.provider_reference ||
+            txPayload.mpesa_receipt ||
+            txPayload.nagato_reference ||
+            tx.reference
+        ).trim();
+        const finalized = finalizeTransactionPaid(tx.id, receipt);
+        if (finalized?.capacityExceeded) {
+          res.status(409).json({
+            ok: false,
+            status: 'capacity_exceeded',
+            error: finalized.tx.failureReason || 'Event ticket capacity exceeded.',
+          });
+          return;
+        }
+        if (
+          finalized &&
+          !finalized.alreadyFinalized &&
+          finalized.tx.kind !== 'wallet_topup' &&
+          finalized.tx.kind !== 'plan_payment'
+        ) {
+          if (finalized.org.whatsappEnabled && canAffordWhatsAppReceipt(finalized.org.id)) {
+            const wa = await dispatchWhatsAppReceipt({
+              org: finalized.org,
+              tx: finalized.tx,
+              tickets: finalized.tickets,
+            });
+            recordWhatsAppCharge(finalized.tx.id, wa.status, wa.messageText);
+          }
+          await syncTransactionToNagato(finalized.org, finalized.tx);
+        }
+        res.json({
+          ok: true,
+          status: 'paid',
+          deduplicated: Boolean(finalized?.alreadyFinalized),
+        });
+        return;
+      }
+
+      if (
+        eventType === 'payment.failed' ||
+        eventType === 'payment.cancelled' ||
+        remoteStatus === 'FAILED' ||
+        remoteStatus === 'CANCELLED'
+      ) {
+        const reason =
+          eventType === 'payment.cancelled' || remoteStatus === 'CANCELLED'
+            ? 'M-Pesa payment was cancelled or timed out before PIN entry.'
+            : 'M-Pesa payment failed.';
+        markTransactionFailed(tx.id, reason);
+        res.json({ ok: true, status: 'failed' });
+        return;
+      }
+
+      res.json({ ok: true, status: 'ignored_event' });
+    })
+  );
+
+  /* ---------- Org Auth, Email OTP & Onboarding ---------- */
+  api.post(
+    '/auth/send-otp',
+    rateLimit(6, 60_000),
+    asyncRoute(async (req, res) => {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Enter a valid email address first.' });
+        return;
+      }
+      if (isEmailRegistered(email)) {
+        res.status(409).json({ error: 'That email is already registered. Please sign in instead.' });
+        return;
+      }
+      const { code, expiresInSec } = createEmailOtp(email);
+      const sentLive = await deliverEmailOtpViaResend(email, code).catch(() => false);
+      if (sentLive) {
+        res.json({
+          ok: true,
+          deliveryMode: 'email',
+          expiresInSec,
+          message: `Verification code sent to ${email}. Check your inbox or spam folder.`,
+        });
+        return;
+      }
+      const allowPreviewOtp =
+        process.env.NODE_ENV !== 'production' && process.env.ALLOW_PREVIEW_OTP !== 'false';
+      if (!allowPreviewOtp) {
+        clearEmailOtp(email);
+        res.status(503).json({
+          error:
+            'Email verification service is unavailable. Configure RESEND_API_KEY and OTP_FROM_EMAIL before accepting public registrations.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        deliveryMode: 'preview',
+        expiresInSec,
+        previewOtp: code,
+        message: `Preview mode (dev only): email delivery not configured yet. Use code ${code} to verify.`,
+      });
+    })
+  );
+
+  api.post('/auth/verify-otp', rateLimit(12, 60_000), (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const code = String(req.body?.code || '').trim();
+    if (!email || !/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter the 6-digit verification code sent to your email.' });
+      return;
+    }
+    const verificationToken = verifyEmailOtp(email, code);
+    res.json({ ok: true, verificationToken });
+  });
+
+  api.post(
+    '/auth/register',
+    rateLimit(10, 60_000),
+    asyncRoute(async (req, res) => {
+      const b = req.body || {};
+      if (!b.orgName || !b.email || !b.password || !b.ownerName) {
+        res.status(400).json({ error: 'Please complete your name, workspace name, email, and password.' });
+        return;
+      }
+      if (String(b.password).length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters.' });
+        return;
+      }
+      if (!consumeVerifiedEmailOtpToken(String(b.email), b.otpVerificationToken ? String(b.otpVerificationToken) : undefined)) {
+        res.status(403).json({ error: 'Please verify your email address with the 6-digit OTP code before registering.' });
+        return;
+      }
+      const destType = b.destinationType === 'paybill' || b.destinationType === 'bank' ? b.destinationType : 'till';
+      const rawShortCode = String(b.shortCode || '').trim();
+      const created = registerOrganizationAndOwner({
+        orgName: String(b.orgName),
+        slug: String(b.slug || b.orgName),
+        category: b.category === 'landlord' || b.category === 'event' || b.category === 'church' ? b.category : 'business',
+        planType: b.planType === 'event_800' ? 'event_800' : b.planType === 'business_2500' ? 'business_2500' : 'monthly_1200',
+        location: String(b.location || 'Kenya'),
+        tagline: String(b.tagline || ''),
+        ownerName: String(b.ownerName),
+        email: String(b.email),
+        phone: String(b.phone || ''),
+        password: String(b.password),
+        destination: {
+          type: destType,
+          providerName: String(
+            b.providerName ||
+              (destType === 'till'
+                ? 'Safaricom M-Pesa Buy Goods'
+                : destType === 'paybill'
+                ? 'Safaricom M-Pesa Paybill'
+                : 'Bank Account')
+          ),
+          shortCode: rawShortCode,
+          accountNumber: b.accountNumber ? String(b.accountNumber).trim() : undefined,
+          accountName: String(b.accountName || b.orgName).trim(),
+          channelStatus: 'pending',
+        },
+      });
+
+      let reg: { channelId: number; status: 'pending' | 'registered' | 'verified'; message: string } = {
+        channelId: 0,
+        status: 'pending',
+        message: 'Account created! Complete your payout setup and pick a plan inside your dashboard when ready to go live.',
+      };
+      let updatedOrg: typeof created.org | null = null;
+      if (rawShortCode) {
+        reg = await autoRegisterPayHeroChannel(created.org, created.org.destination);
+        updatedOrg = updateOrgDestination(created.org.id, {
+          ...created.org.destination,
+          payheroChannelId: reg.channelId,
+          channelStatus: reg.status,
+          registeredAtMs: Date.now(),
+        });
+      }
+
+      // Optionally create starter campaign only if explicitly supplied
+      let firstCampaign = null;
+      if (b.firstCampaignTitle) {
+        const defaultCategoryLabel =
+          created.org.category === 'landlord'
+            ? 'Monthly Rent'
+            : created.org.category === 'event'
+            ? 'Event Ticket'
+            : created.org.category === 'church'
+            ? 'Building Project'
+            : 'Featured Item';
+        const defaultImage =
+          created.org.category === 'landlord'
+            ? '/images/landlord-apartments.jpg'
+            : created.org.category === 'event'
+            ? '/images/event-gathering.jpg'
+            : created.org.category === 'church'
+            ? '/images/church-project.jpg'
+            : '/images/hero-qr.jpg';
+        const parsedGoal =
+          b.firstCampaignGoal !== undefined && b.firstCampaignGoal !== null && b.firstCampaignGoal !== ''
+            ? Number(b.firstCampaignGoal)
+            : b.firstCampaignPricingMode === 'fixed'
+            ? 0
+            : 250000;
+        firstCampaign = upsertCampaign(created.org.id, {
+          title: String(b.firstCampaignTitle),
+          categoryLabel: String(b.firstCampaignCategory || defaultCategoryLabel),
+          itemType: created.org.category === 'event' ? 'ticket' : created.org.category === 'landlord' ? 'unit_rent' : 'collection',
+          listedOnPublicEvents: created.org.category === 'event',
+          summary: String(b.firstCampaignSummary || `Quick M-Pesa payment for ${String(b.firstCampaignTitle)}.`),
+          description: String(b.firstCampaignDescription || `Payments for ${String(b.firstCampaignTitle)} via ${created.org.name}.`),
+          imageUrl: isSafeImageUrl(String(b.firstCampaignImage || ''))
+            ? String(b.firstCampaignImage || defaultImage)
+            : defaultImage,
+          pricingMode: b.firstCampaignPricingMode === 'fixed' ? 'fixed' : 'flexible',
+          unitAmountKes: Number(b.firstCampaignAmount || 1000),
+          goalAmountKes: Number.isFinite(parsedGoal) ? Math.max(0, parsedGoal) : 0,
+          published: true,
+          featured: true,
+        });
+      }
+
+      res.status(201).json({
+        token: created.token,
+        user: created.user,
+        organization: updatedOrg || created.org,
+        channelRegistration: reg,
+        firstCampaign,
+      });
+    })
+  );
+
+  api.post('/auth/login', rateLimit(15, 60_000), (req, res) => {
+    const { email, password } = req.body || {};
+    const result = loginOrgUser(String(email || ''), String(password || ''));
+    if (!result) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  api.post('/auth/logout', (req, res) => {
+    revokeSession(req.authToken);
+    res.json({ ok: true });
+  });
+
+  api.get('/auth/me', requireOrgAuth, (req, res) => {
+    const org = getOrganizationById(req.sessionOrgId!);
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!org || !user) {
+      res.status(401).json({ error: 'Session expired.' });
+      return;
+    }
+    res.json({ organization: org, user });
+  });
+
+  /* ---------- Org Dashboard Routes ---------- */
+  api.get('/dashboard/overview', requireOrgAuth, (req, res) => {
+    const org = getOrganizationById(req.sessionOrgId!);
+    if (!org) {
+      res.status(404).json({ error: 'Organization not found.' });
+      return;
+    }
+    const campaigns = listCampaigns(org.id, true);
+    const tickets = listTicketsForOrg(org.id);
+    const expenses = listExpenses(org.id);
+    const transactions = listTransactions(org.id);
+    const ledger = listWalletLedger(org.id);
+    const whatsappLogs = listWhatsAppLogs(org.id);
+    const team = listOrgTeam(org.id);
+    res.json({
+      organization: org,
+      campaigns,
+      tickets,
+      expenses,
+      transactions,
+      ledger,
+      whatsappLogs,
+      team,
+      settings: getPublicPlatformSettings(),
+    });
+  });
+
+  api.put('/dashboard/settings', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || user.permissions.readOnly || (!user.permissions.manageWallet && user.role !== 'owner' && user.role !== 'director')) {
+      res.status(403).json({ error: 'Only Owner, Director, or authorized managers can update settings.' });
+      return;
+    }
+    const updated = updateOrganization(req.sessionOrgId!, req.body || {});
+    res.json({ organization: updated });
+  });
+
+  api.post(
+    '/dashboard/destination',
+    requireOrgAuth,
+    asyncRoute(async (req, res) => {
+      const user = getOrgUserById(req.sessionUserId!);
+      if (!user || (user.role !== 'owner' && user.role !== 'director')) {
+        res.status(403).json({ error: 'Only Owner or Director accounts can change the payment destination.' });
+        return;
+      }
+      const org = getOrganizationById(req.sessionOrgId!);
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found.' });
+        return;
+      }
+      const b = req.body || {};
+      const destType = b.type === 'paybill' || b.type === 'bank' ? b.type : 'till';
+      const destination = {
+        type: destType as 'till' | 'paybill' | 'bank',
+        providerName: String(b.providerName || 'Safaricom M-Pesa').trim(),
+        shortCode: String(b.shortCode || '').trim(),
+        accountNumber: b.accountNumber ? String(b.accountNumber).trim() : undefined,
+        accountName: String(b.accountName || org.name).trim(),
+        channelStatus: 'pending' as const,
+      };
+      if (!destination.shortCode) {
+        res.status(400).json({ error: 'Enter a valid Till, Paybill, or Bank number.' });
+        return;
+      }
+      const reg = await autoRegisterPayHeroChannel(org, destination);
+      const updated = updateOrgDestination(org.id, {
+        ...destination,
+        payheroChannelId: reg.channelId,
+        channelStatus: reg.status,
+        registeredAtMs: Date.now(),
+      });
+      res.json({ organization: updated, channelRegistration: reg });
+    })
+  );
+
+  api.post('/dashboard/campaigns', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || user.permissions.readOnly || !user.permissions.manageCampaigns) {
+      res.status(403).json({ error: 'Your leader has set your account without campaign editing access.' });
+      return;
+    }
+    const body = req.body || {};
+    if (!body.title) {
+      res.status(400).json({ error: 'Campaign title is required.' });
+      return;
+    }
+    if (body.imageUrl && !isSafeImageUrl(String(body.imageUrl))) {
+      res.status(400).json({ error: 'Image URL must use https:// or an uploaded studio image.' });
+      return;
+    }
+    const campaign = upsertCampaign(req.sessionOrgId!, body);
+    res.status(body.id ? 200 : 201).json({ campaign });
+  });
+
+  api.delete('/dashboard/campaigns/:id', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || user.permissions.readOnly || !user.permissions.manageCampaigns) {
+      res.status(403).json({ error: 'You do not have permission to delete campaigns.' });
+      return;
+    }
+    const ok = deleteCampaign(req.sessionOrgId!, String(req.params.id));
+    if (!ok) {
+      res.status(404).json({ error: 'Campaign not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  /* ---------- Expenses CRUD ---------- */
+  api.post('/dashboard/expenses', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || user.permissions.readOnly || !user.permissions.recordExpenses) {
+      res.status(403).json({ error: 'Your leader has not granted permission to record expenses.' });
+      return;
+    }
+    const b = req.body || {};
+    if (!b.title || Number(b.amountKes) <= 0) {
+      res.status(400).json({ error: 'Provide an expense description and a positive amount.' });
+      return;
+    }
+    const expense = addExpense(req.sessionOrgId!, {
+      campaignId: b.campaignId ? String(b.campaignId) : undefined,
+      category: String(b.category || 'Operations'),
+      title: String(b.title),
+      vendorName: String(b.vendorName || 'Vendor'),
+      receiptRef: b.receiptRef ? String(b.receiptRef) : undefined,
+      amountKes: Number(b.amountKes),
+      recordedBy: user.name,
+    });
+    res.status(201).json({ expense });
+  });
+
+  api.delete('/dashboard/expenses/:id', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || user.permissions.readOnly || !user.permissions.recordExpenses) {
+      res.status(403).json({ error: 'You do not have permission to delete expenses.' });
+      return;
+    }
+    const ok = deleteExpense(req.sessionOrgId!, String(req.params.id));
+    if (!ok) {
+      res.status(404).json({ error: 'Expense not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Upload campaign photo (strict base64 + binary magic-byte validated)
+  api.post('/dashboard/media/upload', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || user.permissions.readOnly || !user.permissions.manageCampaigns) {
+      res.status(403).json({ error: 'Read-only account cannot upload images.' });
+      return;
+    }
+    const { mimeType, dataBase64 } = req.body || {};
+    const check = inspectUploadedImage(dataBase64, mimeType);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    const fileName = `cmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}${check.ext}`;
+    const fullPath = path.resolve(UPLOADS_DIR, fileName);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(fullPath, check.buffer);
+    res.status(201).json({ url: `/uploads/${fileName}` });
+  });
+
+  /* ---------- Door Scanner & Event Ticket Management (Strict Single-Use) ---------- */
+  api.post('/dashboard/tickets/scan', requireOrgAuth, rateLimit(90, 60_000), (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (
+      !user ||
+      user.permissions.readOnly ||
+      (!user.permissions.scanTickets && user.role !== 'owner' && user.role !== 'director')
+    ) {
+      res.status(403).json({ error: 'You do not have Door Scanner permission.' });
+      return;
+    }
+    const rawCode = String(req.body?.code || '');
+    const result = scanEventTicket(req.sessionOrgId!, rawCode, {
+      id: user.id,
+      name: user.name,
+    });
+    if (result.outcome === 'already_used') {
+      res.status(409).json(result);
+      return;
+    }
+    if (result.outcome === 'voided') {
+      res.status(403).json(result);
+      return;
+    }
+    if (result.outcome === 'not_found') {
+      res.status(404).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  api.post('/dashboard/tickets/:ticketId/void', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (
+      !user ||
+      user.permissions.readOnly ||
+      (!user.permissions.manageCampaigns && user.role !== 'owner' && user.role !== 'director')
+    ) {
+      res.status(403).json({ error: 'Only authorized organizers can void unused tickets.' });
+      return;
+    }
+    const ticket = voidEventTicket(req.sessionOrgId!, String(req.params.ticketId || ''));
+    if (!ticket) {
+      res.status(404).json({ error: 'Ticket not found.' });
+      return;
+    }
+    res.json({ ticket });
+  });
+
+  // Team management (leader controls exact read-only / granular permissions)
+  api.post('/dashboard/team', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || (!user.permissions.manageTeam && user.role !== 'owner')) {
+      res.status(403).json({ error: 'Only authorized leaders can add team accounts.' });
+      return;
+    }
+    const b = req.body || {};
+    if (!b.name || !b.email || !b.password) {
+      res.status(400).json({ error: 'Name, email, and initial password are required.' });
+      return;
+    }
+    const role =
+      b.role === 'director' || b.role === 'treasurer' || b.role === 'auditor' || b.role === 'scanner'
+        ? b.role
+        : 'treasurer';
+    const member = addOrgMember(req.sessionOrgId!, {
+      name: String(b.name),
+      email: String(b.email),
+      phone: String(b.phone || ''),
+      role,
+      password: String(b.password),
+      permissions: b.permissions,
+    });
+    res.status(201).json({ member });
+  });
+
+  api.patch('/dashboard/team/:userId/permissions', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || (!user.permissions.manageTeam && user.role !== 'owner')) {
+      res.status(403).json({ error: 'Only the leader/owner can modify member access permissions.' });
+      return;
+    }
+    const b = req.body || {};
+    const updated = updateOrgMemberPermissions(
+      req.sessionOrgId!,
+      String(req.params.userId),
+      b.role,
+      b.permissions || {}
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Team member not found.' });
+      return;
+    }
+    res.json({ member: updated });
+  });
+
+  api.delete('/dashboard/team/:userId', requireOrgAuth, (req, res) => {
+    const user = getOrgUserById(req.sessionUserId!);
+    if (!user || (!user.permissions.manageTeam && user.role !== 'owner')) {
+      res.status(403).json({ error: 'Only the primary Owner or authorized Director can remove team members.' });
+      return;
+    }
+    removeOrgMember(req.sessionOrgId!, String(req.params.userId));
+    res.json({ ok: true });
+  });
+
+  // Service Wallet Top-Up (minimum KES 200)
+  api.post(
+    '/dashboard/wallet/topup',
+    requireOrgAuth,
+    asyncRoute(async (req, res) => {
+      const user = getOrgUserById(req.sessionUserId!);
+      const org = getOrganizationById(req.sessionOrgId!);
+      if (!org || !user || user.permissions.readOnly || !user.permissions.manageWallet) {
+        res.status(403).json({ error: 'You do not have permission to top up the service wallet.' });
+        return;
+      }
+      const amount = Math.round(Number(req.body?.amountKes || 0));
+      if (!Number.isFinite(amount) || amount < 200 || amount > 100000) {
+        res.status(400).json({ error: 'Minimum wallet top-up is KES 200 (max KES 100,000).' });
+        return;
+      }
+      const cfg = getIntegrationConfig();
+      if (cfg.paymentMode === 'nagato') {
+        const rawPhone = String(req.body?.phone || org.contactPhone || '').trim();
+        if (!isValidKenyanPhone(rawPhone)) {
+          res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa phone number (07XX or 01XX) for wallet top-up.' });
+          return;
+        }
+        const tx = createPendingWalletTopupTransaction({
+          org,
+          payerName: user.name || org.name,
+          payerPhone: normalizeKenyanPhone(rawPhone),
+          amountKes: amount,
+          mode: 'nagato',
+        });
+        try {
+          const stk = await dispatchStkPush({
+            org,
+            tx,
+            platformBillingChannel: getPlatformSettings().platformBillingChannel,
+          });
+          if (stk.nagatoReference) attachNagatoReference(tx.id, stk.nagatoReference);
+          res.status(202).json({
+            mode: 'nagato',
+            transaction: getTransactionById(tx.id) || tx,
+            stk,
+            message: stk.message,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to send wallet top-up STK push.';
+          markTransactionFailed(tx.id, msg);
+          res.status(502).json({ error: msg });
+        }
+        return;
+      }
+      const updated = adjustOrgWallet(
+        req.sessionOrgId!,
+        amount,
+        'topup',
+        `Service wallet top-up (sandbox M-Pesa confirmation)`
+      );
+      res.json({ mode: 'sandbox', organization: updated?.org, entry: updated?.entry });
+    })
+  );
+
+  // Pay / Upgrade Organization Plan (Event Pass, Organization, or Business Pro) via FundTracka Billing Channel
+  api.post(
+    '/dashboard/plan/pay',
+    requireOrgAuth,
+    asyncRoute(async (req, res) => {
+      const user = getOrgUserById(req.sessionUserId!);
+      const org = getOrganizationById(req.sessionOrgId!);
+      if (
+        !org ||
+        !user ||
+        user.permissions.readOnly ||
+        (!user.permissions.manageWallet && user.role !== 'owner' && user.role !== 'director')
+      ) {
+        res.status(403).json({ error: 'Only Owner, Director, or Wallet managers can pay or upgrade the organization plan.' });
+        return;
+      }
+
+      const rawPlan = String(req.body?.planType || org.planType);
+      const planType =
+        rawPlan === 'event_800'
+          ? 'event_800'
+          : rawPlan === 'business_2500'
+          ? 'business_2500'
+          : 'monthly_1200';
+      const billing = req.body?.billing === 'annual' && planType !== 'event_800' ? 'annual' : 'monthly';
+      const settings = getPlatformSettings();
+      const baseKes =
+        planType === 'event_800'
+          ? settings.eventPlanKes
+          : planType === 'business_2500'
+          ? settings.businessPlanKes
+          : settings.monthlyPlanKes;
+      const amountKes =
+        billing === 'annual' ? Math.round(baseKes * 12 * 0.8) : Math.round(baseKes);
+
+      if (!Number.isFinite(amountKes) || amountKes < 10) {
+        res.status(400).json({ error: 'Configured plan price must be at least KES 10.' });
+        return;
+      }
+
+      const cfg = getIntegrationConfig();
+      const rawPhone = String(req.body?.phone || org.contactPhone || '').trim();
+      const normalizedPhone = isValidKenyanPhone(rawPhone)
+        ? normalizeKenyanPhone(rawPhone)
+        : org.contactPhone || '254700000000';
+
+      if (cfg.paymentMode === 'nagato') {
+        if (!isValidKenyanPhone(rawPhone)) {
+          res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa number (07XX or 01XX) to pay for your package.' });
+          return;
+        }
+        const tx = createPendingPlanPaymentTransaction({
+          org,
+          planType,
+          amountKes,
+          payerName: user.name || org.name,
+          payerPhone: normalizedPhone,
+          mode: 'nagato',
+        });
+        try {
+          const stk = await dispatchStkPush({
+            org,
+            tx,
+            platformBillingChannel: settings.platformBillingChannel,
+          });
+          if (stk.nagatoReference) attachNagatoReference(tx.id, stk.nagatoReference);
+          res.status(202).json({
+            mode: 'nagato',
+            transaction: getTransactionById(tx.id) || tx,
+            stk,
+            message: stk.message,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to send package payment STK push.';
+          markTransactionFailed(tx.id, msg);
+          res.status(502).json({ error: msg });
+        }
+        return;
+      }
+
+      const tx = createPendingPlanPaymentTransaction({
+        org,
+        planType,
+        amountKes,
+        payerName: user.name || org.name,
+        payerPhone: normalizedPhone,
+        mode: 'sandbox',
+      });
+      const finalized = finalizeTransactionPaid(tx.id, `SBX-PLAN-${Date.now().toString(36).toUpperCase()}`);
+      res.json({
+        mode: 'sandbox',
+        organization: finalized?.org || org,
+        transaction: finalized?.tx || tx,
+        message: `${tx.campaignTitle} activated (${billing}) in sandbox preview.`,
+      });
+    })
+  );
+
+  /* ---------- Operator CRM Auth & Nagato Middleman Hub ---------- */
+  api.get('/operator/auth/status', (req, res) => {
+    res.json({
+      ...getOperatorAuthStatus(),
+      authenticated: req.sessionKind === 'operator',
+    });
+  });
+
+  api.post('/operator/auth/claim', (req, res) => {
+    const token = claimOperatorPassword(String(req.body?.password || ''));
+    res.status(201).json({ token });
+  });
+
+  api.post('/operator/auth/login', (req, res) => {
+    const token = loginOperator(String(req.body?.password || ''));
+    if (!token) {
+      res.status(401).json({ error: 'Incorrect operator password.' });
+      return;
+    }
+    res.json({ token });
+  });
+
+  api.post(
+    '/operator/nagato/ping',
+    requireOperatorAuth,
+    asyncRoute(async (_req, res) => {
+      const [status, dbHealth] = await Promise.all([
+        probeIntegrationHealth(true, getPlatformSettings()),
+        getDatabaseHealth(),
+      ]);
+      res.json({ ...status, databaseMode: dbHealth.mode });
+    })
+  );
+
+  api.post(
+    '/operator/platform-channel',
+    requireOperatorAuth,
+    asyncRoute(async (req, res) => {
+      const b = req.body || {};
+      const channelType =
+        b.channelType === 'paybill' || b.channelType === 'bank' ? b.channelType : 'till';
+      const shortCode = String(b.shortCode || '').trim();
+      const accountNumber = b.accountNumber ? String(b.accountNumber).trim() : undefined;
+      const accountName = String(b.accountName || 'FundTracka Platform').trim();
+      const rawId = Number(b.payheroChannelId || 0);
+      const payheroChannelId = Number.isInteger(rawId) && rawId > 0 ? rawId : undefined;
+
+      if (!shortCode && !payheroChannelId) {
+        res.status(400).json({ error: 'Provide either your PayHero Channel ID or your Till/Paybill number.' });
+        return;
+      }
+
+      const reg = await registerPlatformBillingChannel({
+        channelType,
+        shortCode,
+        accountNumber,
+        accountName,
+        payheroChannelId,
+      });
+      const settings = updatePlatformBillingChannel(reg.channel);
+      res.json({
+        ok: true,
+        settings,
+        message: reg.message,
+      });
+    })
+  );
+
+  api.post(
+    '/operator/db/reset-fresh',
+    requireOperatorAuth,
+    asyncRoute(async (req, res) => {
+      const confirmText = String(req.body?.confirmText || '').trim();
+      if (confirmText !== 'CLEAR LIVE') {
+        res.status(400).json({
+          error: 'Type exact confirmation text "CLEAR LIVE" before resetting the database.',
+        });
+        return;
+      }
+      const cleared = await resetDatabaseToCleanLiveState();
+      res.json({
+        ok: true,
+        cleared,
+        message: `Clean live database ready (${cleared.clearedOrgs} test orgs, ${cleared.clearedTransactions} transactions, ${cleared.clearedTickets} tickets cleared). Settings, API keys & operator login preserved.`,
+      });
+    })
+  );
+
+  api.post(
+    '/operator/nagato/sync-channel/:orgId',
+    requireOperatorAuth,
+    asyncRoute(async (req, res) => {
+      const org = getOrganizationById(String(req.params.orgId || ''));
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found.' });
+        return;
+      }
+      const reg = await autoRegisterPayHeroChannel(org, org.destination);
+      const updated = updateOrgDestination(org.id, {
+        ...org.destination,
+        payheroChannelId: reg.channelId || org.destination.payheroChannelId,
+        channelStatus: reg.status,
+        registeredAtMs: Date.now(),
+      });
+      res.json({ organization: updated, channelRegistration: reg });
+    })
+  );
+
+  api.get('/operator/api-keys', requireOperatorAuth, (_req, res) => {
+    res.json({ keys: listCrmApiKeys() });
+  });
+
+  api.post('/operator/api-keys', requireOperatorAuth, (req, res) => {
+    const issued = issueCrmApiKey(
+      String(req.body?.label || 'Nagato CRM Hub'),
+      Array.isArray(req.body?.scopes) ? req.body.scopes : []
+    );
+    res.status(201).json(issued);
+  });
+
+  api.delete('/operator/api-keys/:id', requireOperatorAuth, (req, res) => {
+    revokeCrmApiKey(String(req.params.id));
+    res.json({ ok: true });
+  });
+
+  // Admin website picture upload (strict binary magic-byte + MIME validated)
+  api.post('/operator/media/upload', requireOperatorAuth, (req, res) => {
+    const { mimeType, dataBase64 } = req.body || {};
+    const check = inspectUploadedImage(dataBase64, mimeType);
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    const fileName = `site_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}${check.ext}`;
+    const fullPath = path.resolve(UPLOADS_DIR, fileName);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    fs.writeFileSync(fullPath, check.buffer);
+    res.status(201).json({ url: `/uploads/${fileName}` });
+  });
+
+  // Admin website copy & pictures editor
+  api.put('/operator/site-content', requireOperatorAuth, (req, res) => {
+    const patch = req.body?.siteContent ?? req.body ?? {};
+    if (!patch || typeof patch !== 'object') {
+      res.status(400).json({ error: 'Invalid site content payload.' });
+      return;
+    }
+    const imageKeys = [
+      'heroImageUrl',
+      'simChurchImageUrl',
+      'simShopImageUrl',
+      'simLandlordImageUrl',
+      'simEventImageUrl',
+      'simFreelanceImageUrl',
+    ];
+    for (const key of imageKeys) {
+      const val = (patch as Record<string, unknown>)[key];
+      if (typeof val === 'string' && val.trim() && !isSafeImageUrl(val)) {
+        res.status(400).json({
+          error: `Image URL for ${key} must use https://, /images/, or an uploaded image.`,
+        });
+        return;
+      }
+    }
+    const settings = updatePlatformSettings({ siteContent: patch });
+    res.json({ ok: true, settings, siteContent: settings.siteContent || {} });
+  });
+
+  /* ---------- Inbound CRM API (Authenticated by X-FundTracka-Key OR Operator Session) ---------- */
+  api.get(
+    '/crm/overview',
+    requireCrmApiKey,
+    asyncRoute(async (_req, res) => {
+      const settings = getPlatformSettings();
+      const [health, dbHealth] = await Promise.all([
+        probeIntegrationHealth(false, settings),
+        getDatabaseHealth(),
+      ]);
+      res.json({
+        ...buildCrmOverview(),
+        health: {
+          ...health,
+          databaseMode: dbHealth.mode,
+        },
+      });
+    })
+  );
+
+  api.get('/crm/organizations', requireCrmApiKey, (_req, res) => {
+    res.json({ organizations: listOrganizations() });
+  });
+
+  api.get('/crm/transactions', requireCrmApiKey, (req, res) => {
+    const orgId = req.query.orgId ? String(req.query.orgId) : undefined;
+    res.json({ transactions: listTransactions(orgId) });
+  });
+
+  api.get('/crm/whatsapp-log', requireCrmApiKey, (req, res) => {
+    const orgId = req.query.orgId ? String(req.query.orgId) : undefined;
+    res.json({ logs: listWhatsAppLogs(orgId) });
+  });
+
+  api.patch('/crm/settings', requireCrmApiKey, (req, res) => {
+    const settings = updatePlatformSettings(req.body || {});
+    res.json({ settings });
+  });
+
+  api.post('/crm/organizations/:orgId/wallet/adjust', requireCrmApiKey, (req, res) => {
+    const amountKes = Number(req.body?.amountKes || 0);
+    const note = String(req.body?.note || 'Nagato CRM adjustment');
+    if (!Number.isFinite(amountKes) || amountKes === 0) {
+      res.status(400).json({ error: 'Provide a non-zero amountKes.' });
+      return;
+    }
+    const result = adjustOrgWallet(String(req.params.orgId), amountKes, 'adjustment', note);
+    if (!result) {
+      res.status(404).json({ error: 'Organization not found.' });
+      return;
+    }
+    res.json(result);
+  });
+
+  api.post('/crm/organizations/:orgId/channel/verify', requireCrmApiKey, (req, res) => {
+    const org = getOrganizationById(String(req.params.orgId));
+    if (!org) {
+      res.status(404).json({ error: 'Organization not found.' });
+      return;
+    }
+    const channelId = Number(req.body?.payheroChannelId || org.destination.payheroChannelId || 0);
+    const updated = updateOrgDestination(org.id, {
+      ...org.destination,
+      payheroChannelId: channelId || undefined,
+      channelStatus: 'verified',
+      registeredAtMs: Date.now(),
+    });
+    res.json({ organization: updated });
+  });
+
+  app.use('/api/v1', api);
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const statusCode =
+      err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
+        ? (err as Error & { statusCode: number }).statusCode
+        : 400;
+    const message = err instanceof Error ? err.message : 'Unexpected server error.';
+    res.status(statusCode).json({ error: message });
+  });
+
+  // Dev Vite middleware or production static SPA
+  const distDir = process.env.FUNDTRACKA_DIST_DIR
+    ? path.resolve(process.env.FUNDTRACKA_DIST_DIR)
+    : path.join(APP_ROOT, 'dist');
+  const serveBuiltOnly = Boolean(process.env.FUNDTRACKA_DIST_DIR) || isProduction;
+  if (!serveBuiltOnly) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      root: APP_ROOT,
+      configFile: path.join(APP_ROOT, 'vite.config.ts'),
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
+    const indexFile = path.join(distDir, 'index.html');
+    const cachedTemplate = fs.existsSync(indexFile) ? fs.readFileSync(indexFile, 'utf8') : '';
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API endpoint not found.' });
+        return;
+      }
+      if (req.path.startsWith('/assets/')) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(404).type('text/plain').send('Asset not found.');
+        return;
+      }
+      if (cachedTemplate) {
+        const rendered = buildDynamicHtml(cachedTemplate, req);
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.status(rendered.statusCode).type('html').send(rendered.html);
+      } else if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build not found. Run npm run build.');
+      }
+    });
+  }
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`FundTracka server listening on http://localhost:${PORT} (db=${getDatabaseMode()})`);
+  });
+
+  const handleShutdown = () => {
+    server.close(async () => {
+      await shutdownStore();
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', handleShutdown);
+  process.on('SIGINT', handleShutdown);
+}
+
+startServer().catch((err) => {
+  console.error('FundTracka startup failed:', err);
+  process.exit(1);
+});
