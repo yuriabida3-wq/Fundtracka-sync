@@ -1200,7 +1200,7 @@ export function registerOrganizationAndOwner(input: {
     whatsappTemplate:
       '{org}: Thank you {name} for your verified KES {amount} payment for {campaign}. M-Pesa Ref: {receipt}. Funds settled directly to {destination}.',
     showPublicExpenses: true,
-    walletBalanceKes: 250,
+    walletBalanceKes: 0,
     lowBalanceThresholdKes: 200,
     destination: dest,
     createdAtMs: now,
@@ -1221,16 +1221,6 @@ export function registerOrganizationAndOwner(input: {
 
   db.organizations.unshift(org);
   db.users.push(user);
-  db.walletLedger.unshift({
-    id: makeId('wld'),
-    orgId,
-    type: 'topup',
-    amountKes: 250,
-    balanceAfterKes: 250,
-    reference: `WELCOME-${cleanSlug.toUpperCase().slice(0, 6)}`,
-    note: 'Starter verification float (test your first STK push & WhatsApp receipts)',
-    createdAtMs: now,
-  });
   persistState();
 
   const token = createSession({ kind: 'org', userId: user.id, orgId });
@@ -1799,7 +1789,8 @@ export function canAffordWhatsAppReceipt(orgId: string): boolean {
   const db = ensureLoaded();
   const org = db.organizations.find((o) => o.id === orgId);
   if (!org || !org.whatsappEnabled) return false;
-  return org.walletBalanceKes >= db.settings.whatsappUnitFeeKes;
+  const availableAfterHolds = roundMoney(org.walletBalanceKes - getReservedPendingWalletFeesKes(orgId));
+  return availableAfterHolds >= db.settings.whatsappUnitFeeKes;
 }
 
 export function createPendingTransaction(input: {
@@ -1914,6 +1905,7 @@ export function createPendingWalletTopupTransaction(input: {
 export function createPendingPlanPaymentTransaction(input: {
   org: Organization;
   planType: PlanType;
+  billing?: 'monthly' | 'annual';
   amountKes: number;
   payerName: string;
   payerPhone: string;
@@ -1922,11 +1914,16 @@ export function createPendingPlanPaymentTransaction(input: {
   const db = ensureLoaded();
   const cleanAmount = Math.round(input.amountKes);
   const reference = `FTP-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const isAnnual = input.billing === 'annual' && input.planType !== 'event_800';
   const label =
     input.planType === 'event_800'
       ? 'Event Pass Subscription'
       : input.planType === 'business_2500'
-      ? 'Business Pro Plan'
+      ? isAnnual
+        ? 'Business Pro Plan (Annual)'
+        : 'Business Pro Plan'
+      : isAnnual
+      ? 'Organization Plan (Annual)'
       : 'Organization Plan';
   const tx: Transaction = {
     id: makeId('tx'),
@@ -2172,7 +2169,8 @@ export function recordWhatsAppCharge(
   if (!org) return;
 
   const fee = db.settings.whatsappUnitFeeKes;
-  if ((status === 'sent' || status === 'sandbox') && org.walletBalanceKes < fee) {
+  const availableAfterHolds = roundMoney(org.walletBalanceKes - getReservedPendingWalletFeesKes(org.id));
+  if ((status === 'sent' || status === 'sandbox') && availableAfterHolds < fee) {
     tx.whatsappStatus = 'failed';
     tx.whatsappSent = false;
     tx.whatsappFeeKes = 0;
@@ -2328,13 +2326,14 @@ export function buildCrmOverview() {
   const totalWhatsappMarginKes = roundMoney(
     totalWhatsappMessages * (db.settings.whatsappUnitFeeKes - db.settings.payheroWhatsappWholesaleKes)
   );
-  const monthlyRecurringKes = db.organizations.reduce((sum, o) => {
+  const activeOrgs = db.organizations.filter((o) => o.planStatus === 'active');
+  const monthlyRecurringKes = activeOrgs.reduce((sum, o) => {
     if (o.planType === 'business_2500') return sum + db.settings.businessPlanKes;
     if (o.planType === 'monthly_1200') return sum + db.settings.monthlyPlanKes;
     return sum;
   }, 0);
   const eventPassKes =
-    db.organizations.filter((o) => o.planType === 'event_800').length * db.settings.eventPlanKes;
+    activeOrgs.filter((o) => o.planType === 'event_800').length * db.settings.eventPlanKes;
   const totalWalletFloatKes = roundMoney(db.organizations.reduce((s, o) => s + o.walletBalanceKes, 0));
 
   return {

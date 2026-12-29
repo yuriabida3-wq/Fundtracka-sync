@@ -7,6 +7,8 @@ import type {
   HubHealthStatus,
   MemberPermissions,
   MemberRole,
+  NagatoSetupStatus,
+  NagatoWalletBalance,
   Organization,
   OrgUser,
   PaymentDestination,
@@ -399,6 +401,34 @@ export function adjustOrgWalletCrmApi(orgId: string, amountKes: number, note: st
 
 export function pingNagatoApi() {
   return request<HubHealthStatus>('/operator/nagato/ping', { method: 'POST' }, 'operator');
+}
+
+export function fetchOperatorNagatoSetupStatusApi() {
+  return request<NagatoSetupStatus>('/operator/nagato/setup/status', {}, 'operator');
+}
+
+export function startOperatorNagatoSetupApi() {
+  return request<{ ticket: string; expires_at: string; wizard_url: string }>(
+    '/operator/nagato/setup/start',
+    { method: 'POST', body: JSON.stringify({}) },
+    'operator'
+  );
+}
+
+export function fetchOperatorNagatoWalletApi() {
+  return request<NagatoWalletBalance>('/operator/nagato/wallet/balance', {}, 'operator');
+}
+
+export function fetchDashboardNagatoSetupStatusApi() {
+  return request<NagatoSetupStatus>('/dashboard/nagato/setup/status', {}, 'org');
+}
+
+export function startDashboardNagatoSetupApi() {
+  return request<{ ticket: string; expires_at: string; wizard_url: string }>(
+    '/dashboard/nagato/setup/start',
+    { method: 'POST', body: JSON.stringify({}) },
+    'org'
+  );
 }
 
 export function savePlatformChannelApi(payload: Partial<PlatformBillingChannel>) {

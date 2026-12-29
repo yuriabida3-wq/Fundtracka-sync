@@ -138,6 +138,8 @@ test('Account-only free signup starts in setup preview and becomes live after de
   });
 
   assert.equal(created.org.planStatus, 'trial');
+  assert.equal(created.org.walletBalanceKes, 0);
+  assert.equal(store.listWalletLedger(created.org.id).length, 0);
   assert.equal(created.org.destination.shortCode, '');
   assert.equal(store.serializePublicOrganization(created.org).isLive, false);
 
@@ -167,15 +169,19 @@ test('Account-only free signup starts in setup preview and becomes live after de
   const planTx = store.createPendingPlanPaymentTransaction({
     org: created.org,
     planType: 'monthly_1200',
-    amountKes: 1200,
+    billing: 'annual',
+    amountKes: 11520,
     payerName: 'Amina Test',
     payerPhone: '254712000111',
     mode: 'sandbox',
   });
+  assert.equal(planTx.campaignTitle, 'Organization Plan (Annual)');
   store.finalizeTransactionPaid(planTx.id, 'MPESA-PLAN-1');
 
   const refreshed = store.getOrganizationById(created.org.id)!;
   assert.equal(refreshed.planStatus, 'active');
+  assert.equal(refreshed.walletBalanceKes, 0);
+  assert.equal(store.canAffordWhatsAppReceipt(created.org.id), false);
   assert.equal(store.serializePublicOrganization(refreshed).isLive, true);
   assert.equal(
     store.listPublicEvents().some((e) => e.orgSlug === 'zuri-studio-test'),
@@ -188,4 +194,55 @@ test('Reset database to clean live state succeeds atomically', async () => {
   const res = await store.resetDatabaseToCleanLiveState();
   assert.equal(res.databaseMode, 'json');
   assert.equal(store.getOrganizationBySlug('nairobi-impact-gala'), undefined);
+});
+
+test('Nagato webhook HMAC verification supports new raw-body contract and legacy timestamped format', async () => {
+  const { createHmac } = await import('node:crypto');
+  const { verifyNagatoWebhookSignature } = await import('../integrations');
+
+  const prevSecret = process.env.NAGATO_WEBHOOK_SECRET;
+  try {
+    delete process.env.NAGATO_WEBHOOK_SECRET;
+    const rawBody = Buffer.from(JSON.stringify({ event: 'payment.succeeded', reference: 'NGT_123' }));
+    const missingSecret = verifyNagatoWebhookSignature(rawBody, { 'x-nagato-signature': 'sha256=abc' });
+    assert.equal(missingSecret.ok, false);
+    if (!missingSecret.ok) assert.equal(missingSecret.status, 503);
+
+    process.env.NAGATO_WEBHOOK_SECRET = 'whsec_test_secret_123';
+    const rawSig = createHmac('sha256', 'whsec_test_secret_123').update(rawBody).digest('hex');
+    assert.deepEqual(
+      verifyNagatoWebhookSignature(rawBody, { 'x-nagato-signature': `sha256=${rawSig}` }),
+      { ok: true }
+    );
+
+    const badSig = verifyNagatoWebhookSignature(rawBody, { 'x-nagato-signature': 'sha256=deadbeef' });
+    assert.equal(badSig.ok, false);
+    if (!badSig.ok) assert.equal(badSig.status, 401);
+
+    const nowSec = String(Math.floor(Date.now() / 1000));
+    const tsSig = createHmac('sha256', 'whsec_test_secret_123')
+      .update(`${nowSec}.${rawBody.toString('utf8')}`)
+      .digest('hex');
+    assert.deepEqual(
+      verifyNagatoWebhookSignature(rawBody, {
+        'x-nagato-signature': `sha256=${tsSig}`,
+        'x-nagato-timestamp': nowSec,
+      }),
+      { ok: true }
+    );
+
+    const oldSec = String(Math.floor(Date.now() / 1000) - 600);
+    const staleSig = createHmac('sha256', 'whsec_test_secret_123')
+      .update(`${oldSec}.${rawBody.toString('utf8')}`)
+      .digest('hex');
+    const staleRes = verifyNagatoWebhookSignature(rawBody, {
+      'x-nagato-signature': `sha256=${staleSig}`,
+      'x-nagato-timestamp': oldSec,
+    });
+    assert.equal(staleRes.ok, false);
+    if (!staleRes.ok) assert.equal(staleRes.status, 401);
+  } finally {
+    if (prevSecret === undefined) delete process.env.NAGATO_WEBHOOK_SECRET;
+    else process.env.NAGATO_WEBHOOK_SECRET = prevSecret;
+  }
 });

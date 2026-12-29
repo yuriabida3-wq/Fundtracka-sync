@@ -3,6 +3,8 @@ import type {
   EventTicket,
   HubHealthStatus,
   IntegrationMode,
+  NagatoSetupStatus,
+  NagatoWalletBalance,
   Organization,
   PaymentDestination,
   PlatformBillingChannel,
@@ -26,6 +28,7 @@ function maskUrl(url: string): string {
 
 export function getIntegrationConfig() {
   const nagatoBaseUrl = cleanUrl(process.env.NAGATO_BASE_URL);
+  const nagatoAppId = (process.env.NAGATO_APP_ID || '').trim();
   const nagatoAppKey = (process.env.NAGATO_APP_KEY || '').trim();
   const nagatoBusinessId = (process.env.NAGATO_BUSINESS_ID || '').trim();
   const nagatoWebhookSecret = (process.env.NAGATO_WEBHOOK_SECRET || '').trim();
@@ -40,6 +43,7 @@ export function getIntegrationConfig() {
 
   return {
     nagatoBaseUrl,
+    nagatoAppId,
     nagatoAppKey,
     nagatoBusinessId,
     nagatoWebhookSecret,
@@ -50,6 +54,132 @@ export function getIntegrationConfig() {
     whatsappConfigured: nagatoConfigured,
     paymentMode,
     whatsappMode,
+  };
+}
+
+function isSafeWizardUrl(raw: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function getNagatoSetupStatus(): Promise<NagatoSetupStatus> {
+  const cfg = getIntegrationConfig();
+  if (!cfg.nagatoConfigured) {
+    return {
+      configured: false,
+      has_mpesa: false,
+      channel_id: null,
+      wizard_url: '',
+    };
+  }
+  const res = await fetch(`${cfg.nagatoBaseUrl}/api/v1/gateway/setup/status`, {
+    headers: {
+      'X-Nagato-App-Key': cfg.nagatoAppKey,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(String(data.error || `Nagato setup status returned HTTP ${res.status}.`));
+  }
+  const rawWizardUrl = typeof data.wizard_url === 'string' ? data.wizard_url.trim() : '';
+  return {
+    configured: true,
+    has_mpesa: Boolean(data.has_mpesa),
+    channel_id:
+      typeof data.channel_id === 'number' && Number.isFinite(data.channel_id)
+        ? data.channel_id
+        : null,
+    wizard_url: isSafeWizardUrl(rawWizardUrl) ? rawWizardUrl : '',
+  };
+}
+
+export async function startNagatoSetupWizard(): Promise<{
+  ticket: string;
+  expires_at: string;
+  wizard_url: string;
+}> {
+  const cfg = getIntegrationConfig();
+  if (!cfg.nagatoConfigured) {
+    const err = new Error(
+      'Nagato gateway is not configured yet. Set NAGATO_BASE_URL and NAGATO_APP_KEY on the server first.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
+  const res = await fetch(`${cfg.nagatoBaseUrl}/api/v1/gateway/setup/start`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Nagato-App-Key': cfg.nagatoAppKey,
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({}),
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const err = new Error(
+      String(data.error || `Nagato setup wizard could not start (HTTP ${res.status}).`)
+    ) as Error & { statusCode?: number };
+    err.statusCode = res.status >= 400 && res.status < 600 ? res.status : 502;
+    throw err;
+  }
+  const wizardUrl = typeof data.wizard_url === 'string' ? data.wizard_url.trim() : '';
+  if (!isSafeWizardUrl(wizardUrl)) {
+    throw new Error('Nagato returned an invalid setup wizard URL.');
+  }
+  return {
+    ticket: typeof data.ticket === 'string' ? data.ticket : '',
+    expires_at: typeof data.expires_at === 'string' ? data.expires_at : '',
+    wizard_url: wizardUrl,
+  };
+}
+
+export async function getNagatoWalletBalance(): Promise<NagatoWalletBalance> {
+  const cfg = getIntegrationConfig();
+  if (!cfg.nagatoConfigured) {
+    return {
+      configured: false,
+      wallet_enabled: false,
+      balance_minor: 0,
+      fee_flat_minor: 0,
+      fee_percent_bps: 0,
+      min_balance_minor: 0,
+    };
+  }
+  const res = await fetch(`${cfg.nagatoBaseUrl}/api/v1/gateway/wallet/balance`, {
+    headers: {
+      'X-Nagato-App-Key': cfg.nagatoAppKey,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(String(data.error || `Nagato wallet balance returned HTTP ${res.status}.`));
+  }
+  return {
+    configured: true,
+    wallet_enabled: Boolean(data.wallet_enabled),
+    balance_minor: Number(data.balance_minor) || 0,
+    fee_flat_minor: Number(data.fee_flat_minor) || 0,
+    fee_percent_bps: Number(data.fee_percent_bps) || 0,
+    min_balance_minor: Number(data.min_balance_minor) || 0,
   };
 }
 
@@ -84,11 +214,14 @@ export async function probeIntegrationHealth(
   let nagatoBusinessName: string | undefined;
   let nagatoBusinessId: string | undefined;
   let nagatoCapabilities: string[] | undefined;
+  let nagatoHasMpesa: boolean | undefined;
+  let nagatoSetupChannelId: number | null | undefined;
+  let nagatoWallet: NagatoWalletBalance | null | undefined;
   let whatsappQueueSummary: Record<string, unknown> | undefined;
 
   let message = cfg.nagatoConfigured
-    ? 'Connected to Nagato hub for PayHero M-Pesa STK pushes, multi-tenant channels, and WhatsApp queue.'
-    : 'Running in interactive sandbox mode. Set NAGATO_BASE_URL, NAGATO_APP_KEY, NAGATO_BUSINESS_ID, and NAGATO_WEBHOOK_SECRET in .env to go live.';
+    ? 'Connected to Nagato hub for PayHero M-Pesa STK pushes, setup wizard, and WhatsApp queue.'
+    : 'Running in interactive sandbox mode. Set NAGATO_BASE_URL, NAGATO_APP_ID, NAGATO_APP_KEY, NAGATO_BUSINESS_ID, and NAGATO_WEBHOOK_SECRET in .env to go live.';
 
   if (cfg.nagatoConfigured && !cfg.nagatoWebhookSecret) {
     message = `${message} Set NAGATO_WEBHOOK_SECRET to verify signed Nagato webhooks.`;
@@ -100,7 +233,7 @@ export async function probeIntegrationHealth(
         'X-Nagato-App-Key': cfg.nagatoAppKey,
         Accept: 'application/json',
       };
-      const [pingRes, ctxRes, queueRes] = await Promise.all([
+      const [pingRes, ctxRes, queueRes, setupRes, walletRes] = await Promise.all([
         fetch(`${cfg.nagatoBaseUrl}/api/v1/gateway/ping`, {
           headers,
           signal: AbortSignal.timeout(6000),
@@ -113,6 +246,8 @@ export async function probeIntegrationHealth(
           headers,
           signal: AbortSignal.timeout(6000),
         }).catch(() => null),
+        getNagatoSetupStatus().catch(() => null),
+        getNagatoWalletBalance().catch(() => null),
       ]);
 
       const pingBody = (await pingRes.json().catch(() => ({}))) as Record<string, unknown>;
@@ -121,6 +256,14 @@ export async function probeIntegrationHealth(
       if (pingRes.ok) {
         nagatoApplication = typeof pingBody.application === 'string' ? pingBody.application : undefined;
         nagatoBusinessId = typeof pingBody.business_id === 'string' ? pingBody.business_id : undefined;
+
+        if (setupRes) {
+          nagatoHasMpesa = setupRes.has_mpesa;
+          nagatoSetupChannelId = setupRes.channel_id;
+        }
+        if (walletRes) {
+          nagatoWallet = walletRes;
+        }
 
         if (ctxRes?.ok) {
           const ctxBody = (await ctxRes.json().catch(() => ({}))) as Record<string, unknown>;
@@ -180,6 +323,7 @@ export async function probeIntegrationHealth(
     whatsappMode: cfg.whatsappMode,
     nagatoConfigured: cfg.nagatoConfigured,
     nagatoBaseUrlMasked: maskUrl(cfg.nagatoBaseUrl),
+    nagatoAppIdConfigured: Boolean(cfg.nagatoAppId),
     nagatoBusinessIdConfigured: Boolean(cfg.nagatoBusinessId),
     nagatoBusinessIdMatched,
     nagatoWebhookSecretConfigured: Boolean(cfg.nagatoWebhookSecret),
@@ -187,9 +331,12 @@ export async function probeIntegrationHealth(
     nagatoBusinessName,
     nagatoBusinessId,
     nagatoCapabilities,
+    nagatoHasMpesa,
+    nagatoSetupChannelId,
+    nagatoWallet,
     whatsappQueueSummary,
     platformBillingChannelConfigured,
-    platformBillingChannelId: effectivePlatformChannelId,
+    platformBillingChannelId: effectivePlatformChannelId || nagatoSetupChannelId || undefined,
     platformBillingShortCode: storedBilling?.shortCode || undefined,
     payheroConfigured: cfg.payheroConfigured,
     whatsappConfigured: cfg.whatsappConfigured,
@@ -426,11 +573,29 @@ export async function dispatchStkPush(params: {
 
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
+      if (res.status === 402) {
+        const err = new Error(
+          String(
+            data.error ||
+              'Gateway wallet balance is low — please top up via admin before sending another M-Pesa prompt.'
+          )
+        ) as Error & { statusCode?: number };
+        err.statusCode = 402;
+        throw err;
+      }
       if (res.status === 429) {
-        throw new Error('Too many M-Pesa prompts for this phone or channel right now. Please wait a minute.');
+        const err = new Error(
+          'Too many M-Pesa prompts for this phone or channel right now. Please wait a minute.'
+        ) as Error & { statusCode?: number };
+        err.statusCode = 429;
+        throw err;
       }
       if (res.status === 503) {
-        throw new Error('Live M-Pesa gateway is not configured on Nagato yet. Try again shortly.');
+        const err = new Error(
+          'Live M-Pesa gateway is not configured on Nagato yet. Try again shortly.'
+        ) as Error & { statusCode?: number };
+        err.statusCode = 503;
+        throw err;
       }
       throw new Error(String(data.error || `Nagato payment error (${res.status})`));
     }
@@ -655,8 +820,9 @@ export function safeCompareHex(a: string, b: string): boolean {
 }
 
 /**
- * Verifies Nagato outbound webhook HMAC-SHA256 signature & 5-minute replay window.
- * Rejects unsigned or stale requests unconditionally per Nagato Guide §5.3.
+ * Verifies Nagato outbound webhook HMAC-SHA256 signature.
+ * Supports both the current raw-body contract (`X-Nagato-Signature: sha256=<hex>` over rawBody)
+ * and the legacy timestamped format (`${timestamp}.${rawBody}` with 5-minute replay window).
  */
 export function verifyNagatoWebhookSignature(
   rawBody: Buffer | undefined,
@@ -686,11 +852,25 @@ export function verifyNagatoWebhookSignature(
   const rawSig = pickHeader(['x-nagato-signature', 'x-webhook-signature', 'x-signature']);
   const rawTs = pickHeader(['x-nagato-timestamp', 'x-webhook-timestamp', 'x-timestamp']);
 
-  if (!rawSig || !rawTs) {
-    return { ok: false, status: 401, error: 'Missing webhook signature or timestamp header.' };
+  if (!rawSig) {
+    return { ok: false, status: 401, error: 'Missing webhook signature header.' };
   }
 
-  // Validate 5-minute window (Nagato sends epoch seconds; support ms cleanly)
+  const cleanSig = rawSig.replace(/^sha256=/i, '').replace(/^v1=/i, '').trim();
+
+  // Current Nagato contract: HMAC-SHA256(secret, rawBody) with no timestamp header required
+  if (!rawTs) {
+    const expectedRaw = crypto
+      .createHmac('sha256', nagatoWebhookSecret)
+      .update(rawBody)
+      .digest('hex');
+    if (safeCompareHex(cleanSig, expectedRaw)) {
+      return { ok: true };
+    }
+    return { ok: false, status: 401, error: 'Invalid Nagato webhook signature.' };
+  }
+
+  // Legacy timestamped Nagato webhooks: enforce 5-minute replay window
   const numericTs = Number(rawTs);
   if (!Number.isFinite(numericTs)) {
     return { ok: false, status: 401, error: 'Invalid webhook timestamp.' };
@@ -701,13 +881,11 @@ export function verifyNagatoWebhookSignature(
     return { ok: false, status: 401, error: 'Webhook timestamp expired (> 5 minutes).' };
   }
 
-  const cleanSig = rawSig.replace(/^sha256=/i, '').replace(/^v1=/i, '').trim();
   const rawStr = rawBody.toString('utf8');
   const expectedPrimary = crypto
     .createHmac('sha256', nagatoWebhookSecret)
     .update(`${rawTs}.${rawStr}`)
     .digest('hex');
-
   if (safeCompareHex(cleanSig, expectedPrimary)) {
     return { ok: true };
   }
@@ -716,8 +894,15 @@ export function verifyNagatoWebhookSignature(
     .createHmac('sha256', nagatoWebhookSecret)
     .update(`${rawStr}${rawTs}`)
     .digest('hex');
-
   if (safeCompareHex(cleanSig, expectedAlt)) {
+    return { ok: true };
+  }
+
+  const expectedRaw = crypto
+    .createHmac('sha256', nagatoWebhookSecret)
+    .update(rawBody)
+    .digest('hex');
+  if (safeCompareHex(cleanSig, expectedRaw)) {
     return { ok: true };
   }
 

@@ -313,6 +313,22 @@ export interface PlatformSettings {
   updatedAtMs: number;
 }
 
+export interface NagatoSetupStatus {
+  configured?: boolean;
+  has_mpesa: boolean;
+  channel_id: number | null;
+  wizard_url: string;
+}
+
+export interface NagatoWalletBalance {
+  configured?: boolean;
+  wallet_enabled: boolean;
+  balance_minor: number;
+  fee_flat_minor: number;
+  fee_percent_bps: number;
+  min_balance_minor: number;
+}
+
 export interface HubHealthStatus {
   ok: boolean;
   databaseMode?: 'postgresql' | 'json';
@@ -321,6 +337,7 @@ export interface HubHealthStatus {
   whatsappMode: IntegrationMode;
   nagatoConfigured: boolean;
   nagatoBaseUrlMasked: string;
+  nagatoAppIdConfigured?: boolean;
   nagatoBusinessIdConfigured?: boolean;
   nagatoBusinessIdMatched?: boolean;
   nagatoWebhookSecretConfigured?: boolean;
@@ -328,6 +345,9 @@ export interface HubHealthStatus {
   nagatoBusinessName?: string;
   nagatoBusinessId?: string;
   nagatoCapabilities?: string[];
+  nagatoHasMpesa?: boolean;
+  nagatoSetupChannelId?: number | null;
+  nagatoWallet?: NagatoWalletBalance | null;
   whatsappQueueSummary?: Record<string, unknown>;
   platformBillingChannelConfigured?: boolean;
   platformBillingChannelId?: number;

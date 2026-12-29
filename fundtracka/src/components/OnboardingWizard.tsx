@@ -409,7 +409,7 @@ export function OnboardingWizard({ settings, onRegistered, onNavigate }: Onboard
             Set up everything inside your account before paying
           </p>
           <p>
-            Free to sign up. Paid plans start at {formatKes(startingPlanKes)} only when you are ready to go live.
+            Free to sign up (starts with KES 0.00 wallet). Paid plans start at {formatKes(startingPlanKes)} to go live, plus prepaid Service Wallet top-ups (from KES 200) for M-Pesa transaction costs.
           </p>
         </div>
 

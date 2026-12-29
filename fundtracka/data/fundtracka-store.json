@@ -56,7 +56,7 @@
       "whatsappEnabled": true,
       "whatsappTemplate": "{org}: Thank you {name} for your verified KES {amount} payment for {campaign}. M-Pesa Ref: {receipt}. Funds settled directly to {destination}.",
       "showPublicExpenses": true,
-      "walletBalanceKes": 250,
+      "walletBalanceKes": 0,
       "lowBalanceThresholdKes": 200,
       "destination": {
         "type": "till",
@@ -1063,16 +1063,6 @@
       "reference": "FT-MY4LL0YJ-E43E",
       "note": "M-Pesa prompt fee (0.9% tier + processing base) on KES 1,000",
       "createdAtMs": 1798300332417
-    },
-    {
-      "id": "wld_my4lh2ma_711d1dd9",
-      "orgId": "org_my4lh2k3_5e9f172a",
-      "type": "topup",
-      "amountKes": 250,
-      "balanceAfterKes": 250,
-      "reference": "WELCOME-YURIAB",
-      "note": "Starter verification float (test your first STK push & WhatsApp receipts)",
-      "createdAtMs": 1798300142643
     },
     {
       "id": "wld_grace_topup",

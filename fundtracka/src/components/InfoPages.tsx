@@ -185,8 +185,9 @@ export function PricingPage({ settings, onNavigate }: InfoPageProps) {
             FundTracka Pricing
           </h1>
           <p className="mt-3 text-base text-slate-600 dark:text-slate-300">
-            Free to sign up. Paid plans start at KES 800. Flat packages in Kenyan Shillings with
-            optional prepaid service wallet top-ups starting at KES 200.
+            Free to sign up (KES 0.00 starting wallet — no free credit). Paid plans start at KES 800,
+            plus prepaid service wallet top-ups (from KES 200) strictly for M-Pesa transaction costs
+            and optional WhatsApp receipts.
           </p>
 
           <div className="mt-6 inline-flex items-center p-1 rounded-xl bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700">

@@ -23,6 +23,8 @@ import {
   fetchCrmOverviewApi,
   fetchCrmWhatsAppLogApi,
   fetchOperatorAuthStatus,
+  fetchOperatorNagatoSetupStatusApi,
+  fetchOperatorNagatoWalletApi,
   issueCrmKeyApi,
   loginOperatorApi,
   pingNagatoApi,
@@ -31,6 +33,7 @@ import {
   savePlatformChannelApi,
   saveSiteContentApi,
   setOperatorToken,
+  startOperatorNagatoSetupApi,
   syncOrgNagatoChannelApi,
   updateCrmSettingsApi,
   uploadOperatorImageApi,
@@ -40,6 +43,8 @@ import type {
   DestinationType,
   HubHealthStatus,
   MarkupTier,
+  NagatoSetupStatus,
+  NagatoWalletBalance,
   Organization,
   PlatformSettings,
   SiteContent,
@@ -85,6 +90,9 @@ export function OperatorCrmHub() {
   const [keys, setKeys] = useState<CrmApiKeySummary[]>([]);
   const [waLogs, setWaLogs] = useState<WhatsAppLogEntry[]>([]);
   const [pingResult, setPingResult] = useState<HubHealthStatus | null>(null);
+  const [setupStatus, setSetupStatus] = useState<NagatoSetupStatus | null>(null);
+  const [nagatoWallet, setNagatoWallet] = useState<NagatoWalletBalance | null>(null);
+  const [startingWizard, setStartingWizard] = useState(false);
 
   const [newKeyLabel, setNewKeyLabel] = useState('Nagato Production Hub');
   const [freshKey, setFreshKey] = useState<string | null>(null);
@@ -147,6 +155,12 @@ export function OperatorCrmHub() {
     } else if (ov.health.platformBillingChannelId) {
       setPlatChannelId(String(ov.health.platformBillingChannelId));
     }
+    void fetchOperatorNagatoSetupStatusApi()
+      .then((s) => setSetupStatus(s))
+      .catch(() => undefined);
+    void fetchOperatorNagatoWalletApi()
+      .then((w) => setNagatoWallet(w))
+      .catch(() => undefined);
   };
 
   const checkAuthStatus = () => {
@@ -226,9 +240,44 @@ export function OperatorCrmHub() {
     try {
       const res = await pingNagatoApi();
       setPingResult(res);
+      if (res.nagatoWallet) setNagatoWallet(res.nagatoWallet);
+      const s = await fetchOperatorNagatoSetupStatusApi().catch(() => null);
+      if (s) setSetupStatus(s);
       showToast(res.message);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ping failed.');
+    }
+  };
+
+  const handleLaunchSetupWizard = async () => {
+    setStartingWizard(true);
+    try {
+      const res = await startOperatorNagatoSetupApi();
+      if (res.wizard_url) {
+        window.location.href = res.wizard_url;
+      } else {
+        showToast('Nagato did not return a setup wizard URL.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not start the Till/Paybill setup wizard.');
+    } finally {
+      setStartingWizard(false);
+    }
+  };
+
+  const handleRefreshSetupStatus = async () => {
+    try {
+      const s = await fetchOperatorNagatoSetupStatusApi();
+      setSetupStatus(s);
+      showToast(
+        s.has_mpesa
+          ? `M-Pesa connected via Nagato${s.channel_id ? ` (Channel #${s.channel_id})` : ''}.`
+          : s.configured
+          ? 'No M-Pesa Till/Paybill bound yet. Tap "Set up Till/Paybill" to launch the wizard.'
+          : 'Nagato credentials are not configured on the server yet.'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not check Nagato setup status.');
     }
   };
 
@@ -469,6 +518,38 @@ export function OperatorCrmHub() {
                 {health.seedDemoData === false ? 'Clean Live (SEED=false)' : 'Testing (SEED=true)'}
               </p>
             </div>
+            {(nagatoWallet?.configured || health.nagatoWallet?.configured) && (() => {
+              const w = nagatoWallet || health.nagatoWallet!;
+              const balKes = (w.balance_minor / 100).toLocaleString('en-KE', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              });
+              const minKes = (w.min_balance_minor / 100).toLocaleString('en-KE', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              });
+              const isLow = w.wallet_enabled && w.balance_minor <= w.min_balance_minor;
+              return (
+                <div className="sm:col-span-2 lg:col-span-5 pt-2 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Nagato Gateway Wallet:{' '}
+                    <span className={`font-mono-num font-bold ${isLow ? 'text-amber-600 dark:text-amber-400' : 'text-[#0D9488] dark:text-[#2DD4BF]'}`}>
+                      {w.wallet_enabled ? `KES ${balKes}` : 'Disabled'}
+                    </span>
+                    {w.wallet_enabled && (
+                      <span className="ml-2 font-normal">
+                        · Flat KES {(w.fee_flat_minor / 100).toFixed(2)} + {(w.fee_percent_bps / 100).toFixed(2)}% · Min KES {minKes}
+                      </span>
+                    )}
+                  </p>
+                  {isLow && (
+                    <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                      Low balance — top up in Nagato admin
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1103,16 +1184,55 @@ export function OperatorCrmHub() {
           </div>
           <span
             className={`px-3 py-1 rounded-xl text-xs font-bold ${
-              health?.platformBillingChannelConfigured
+              health?.platformBillingChannelConfigured || setupStatus?.has_mpesa
                 ? 'bg-[#0D9488]/12 text-[#0D9488] dark:text-[#2DD4BF]'
                 : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
             }`}
           >
-            {health?.platformBillingChannelConfigured
+            {setupStatus?.has_mpesa
+              ? `M-Pesa Connected${setupStatus.channel_id ? ` · #${setupStatus.channel_id}` : ''}`
+              : health?.platformBillingChannelConfigured
               ? `Configured${health.platformBillingChannelId ? ` · #${health.platformBillingChannelId}` : ''}`
               : 'Action needed before charging orgs'}
           </span>
         </div>
+
+        {/* Nagato Orchestrator Setup Wizard (shown strictly when has_mpesa === false) */}
+        {setupStatus?.configured && (
+          <div className="rounded-2xl border border-[#2563EB]/25 bg-[#2563EB]/6 dark:bg-[#2563EB]/12 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#0B1026] dark:text-white">
+                {setupStatus.has_mpesa
+                  ? `Nagato Till/Paybill Connected${setupStatus.channel_id ? ` (Channel #${setupStatus.channel_id})` : ''}`
+                  : 'Connect your Till or Paybill via Nagato Setup Wizard'}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                {setupStatus.has_mpesa
+                  ? 'Automatic PayHero setup is verified and ready for live M-Pesa prompts.'
+                  : 'Launch the guided setup wizard to automatically bind your Till/Paybill to this app.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleRefreshSetupStatus()}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-xs font-semibold text-[#0B1026] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Re-check Status
+              </button>
+              {!setupStatus.has_mpesa && (
+                <button
+                  type="button"
+                  disabled={startingWizard}
+                  onClick={() => void handleLaunchSetupWizard()}
+                  className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {startingWizard ? 'Opening Wizard...' : 'Set up Till/Paybill'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSavePlatformChannel} className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>

@@ -7,9 +7,12 @@ import {
   dispatchStkPush,
   dispatchWhatsAppReceipt,
   getIntegrationConfig,
+  getNagatoSetupStatus,
+  getNagatoWalletBalance,
   probeIntegrationHealth,
   queryNagatoPaymentStatus,
   registerPlatformBillingChannel,
+  startNagatoSetupWizard,
   syncTransactionToNagato,
   verifyNagatoWebhookSignature,
 } from './server/integrations';
@@ -22,6 +25,7 @@ import {
   adjustOrgWallet,
   attachNagatoReference,
   buildCrmOverview,
+  canAffordStkFee,
   canAffordWhatsAppReceipt,
   claimOperatorPassword,
   clearEmailOtp,
@@ -717,7 +721,7 @@ async function startServer() {
       const isFreeTicket = isTicket && campaign.unitAmountKes === 0;
       const cleanAmount = isFreeTicket
         ? 0
-        : isTicket && campaign.pricingMode === 'fixed'
+        : campaign.pricingMode === 'fixed' && campaign.unitAmountKes > 0
         ? Math.round(campaign.unitAmountKes * qty)
         : Math.round(Number(amountKes || 0));
 
@@ -728,6 +732,20 @@ async function startServer() {
       if (!isValidKenyanPhone(String(payerPhone || ''))) {
         res.status(400).json({ error: 'Enter a valid Kenyan M-Pesa number (07XX or 01XX).' });
         return;
+      }
+
+      // Check service wallet balance for transaction costs BEFORE making any external Nagato calls
+      if (!isFreeTicket) {
+        const feeEstimate = calculateStkFeeBreakdown(cleanAmount, getPlatformSettings().markupTiers);
+        if (feeEstimate.totalWalletFeeKes > 0) {
+          const walletCheck = canAffordStkFee(org.id, feeEstimate.totalWalletFeeKes);
+          if (!walletCheck.ok) {
+            res.status(402).json({
+              error: `This organization's FundTracka service wallet needs a top-up for M-Pesa transaction costs (available KES ${Math.max(0, walletCheck.availableAfterHoldsKes).toFixed(2)}, fee needed KES ${walletCheck.requiredKes.toFixed(2)}).`,
+            });
+            return;
+          }
+        }
       }
 
       const cfg = getIntegrationConfig();
@@ -802,8 +820,12 @@ async function startServer() {
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to initiate M-Pesa prompt.';
+        const status =
+          err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
+            ? (err as Error & { statusCode: number }).statusCode
+            : 502;
         markTransactionFailed(tx.id, msg);
-        res.status(502).json({ error: msg });
+        res.status(status).json({ error: msg });
       }
     })
   );
@@ -941,8 +963,12 @@ async function startServer() {
         txPayload.origin_external_reference,
         txPayload.external_reference,
         txPayload.nagato_reference,
+        txPayload.reference,
+        txPayload.transaction_id,
         payload.external_reference,
         payload.nagato_reference,
+        payload.reference,
+        payload.transaction_id,
       ]
         .map((v) => (v ? String(v).trim() : ''))
         .filter(Boolean);
@@ -967,7 +993,11 @@ async function startServer() {
       ).toLowerCase();
       const remoteStatus = String(txPayload.status || '').toUpperCase();
 
-      if (eventType === 'payment.success' || remoteStatus === 'SUCCESS') {
+      if (
+        eventType === 'payment.succeeded' ||
+        eventType === 'payment.success' ||
+        remoteStatus === 'SUCCESS'
+      ) {
         const receipt = String(
           txPayload.provider_reference ||
             txPayload.mpesa_receipt ||
@@ -1347,6 +1377,35 @@ async function startServer() {
     })
   );
 
+  // Nagato Orchestrator Setup Wizard proxy (Owner/Director can check/run before plan payment)
+  api.get(
+    '/dashboard/nagato/setup/status',
+    requireOrgAuth,
+    asyncRoute(async (req, res) => {
+      const user = getOrgUserById(req.sessionUserId!);
+      if (!user || (user.role !== 'owner' && user.role !== 'director')) {
+        res.status(403).json({ error: 'Only Owner or Director accounts can view gateway setup status.' });
+        return;
+      }
+      const status = await getNagatoSetupStatus();
+      res.json(status);
+    })
+  );
+
+  api.post(
+    '/dashboard/nagato/setup/start',
+    requireOrgAuth,
+    asyncRoute(async (req, res) => {
+      const user = getOrgUserById(req.sessionUserId!);
+      if (!user || (user.role !== 'owner' && user.role !== 'director')) {
+        res.status(403).json({ error: 'Only Owner or Director accounts can launch the Till/Paybill wizard.' });
+        return;
+      }
+      const result = await startNagatoSetupWizard();
+      res.json(result);
+    })
+  );
+
   api.post('/dashboard/campaigns', requireOrgAuth, (req, res) => {
     const user = getOrgUserById(req.sessionUserId!);
     if (!user || user.permissions.readOnly || !user.permissions.manageCampaigns) {
@@ -1624,9 +1683,19 @@ async function startServer() {
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Unable to send wallet top-up STK push.';
+          const status =
+            err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
+              ? (err as Error & { statusCode: number }).statusCode
+              : 502;
           markTransactionFailed(tx.id, msg);
-          res.status(502).json({ error: msg });
+          res.status(status).json({ error: msg });
         }
+        return;
+      }
+      if (isProduction) {
+        res.status(503).json({
+          error: 'Live M-Pesa billing gateway is not configured yet. Please configure Nagato credentials before topping up.',
+        });
         return;
       }
       const updated = adjustOrgWallet(
@@ -1693,6 +1762,7 @@ async function startServer() {
         const tx = createPendingPlanPaymentTransaction({
           org,
           planType,
+          billing,
           amountKes,
           payerName: user.name || org.name,
           payerPhone: normalizedPhone,
@@ -1713,15 +1783,27 @@ async function startServer() {
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Unable to send package payment STK push.';
+          const status =
+            err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
+              ? (err as Error & { statusCode: number }).statusCode
+              : 502;
           markTransactionFailed(tx.id, msg);
-          res.status(502).json({ error: msg });
+          res.status(status).json({ error: msg });
         }
+        return;
+      }
+
+      if (isProduction) {
+        res.status(503).json({
+          error: 'Live M-Pesa billing gateway is not configured yet. Please configure Nagato credentials before activating plans.',
+        });
         return;
       }
 
       const tx = createPendingPlanPaymentTransaction({
         org,
         planType,
+        billing,
         amountKes,
         payerName: user.name || org.name,
         payerPhone: normalizedPhone,
@@ -1773,6 +1855,33 @@ async function startServer() {
         getDatabaseHealth(),
       ]);
       res.json({ ...status, databaseMode: dbHealth.mode });
+    })
+  );
+
+  api.get(
+    '/operator/nagato/setup/status',
+    requireOperatorAuth,
+    asyncRoute(async (_req, res) => {
+      const status = await getNagatoSetupStatus();
+      res.json(status);
+    })
+  );
+
+  api.post(
+    '/operator/nagato/setup/start',
+    requireOperatorAuth,
+    asyncRoute(async (_req, res) => {
+      const result = await startNagatoSetupWizard();
+      res.json(result);
+    })
+  );
+
+  api.get(
+    '/operator/nagato/wallet/balance',
+    requireOperatorAuth,
+    asyncRoute(async (_req, res) => {
+      const balance = await getNagatoWalletBalance();
+      res.json(balance);
     })
   );
 

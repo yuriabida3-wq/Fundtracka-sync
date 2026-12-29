@@ -38,6 +38,7 @@ import {
   addTeamMemberApi,
   deleteCampaignApi,
   deleteExpenseApi,
+  fetchDashboardNagatoSetupStatusApi,
   fetchDashboardOverview,
   fetchPaymentStatus,
   logoutOrg,
@@ -45,6 +46,7 @@ import {
   removeTeamMemberApi,
   saveCampaignApi,
   setOrgToken,
+  startDashboardNagatoSetupApi,
   topUpWalletApi,
   updateMemberPermissionsApi,
   updateOrgDestinationApi,
@@ -353,6 +355,12 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [uploadingSetupImg, setUploadingSetupImg] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [nagatoSetup, setNagatoSetup] = useState<{
+    configured?: boolean;
+    has_mpesa: boolean;
+    channel_id: number | null;
+  } | null>(null);
+  const [launchingWizard, setLaunchingWizard] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -414,6 +422,11 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         setSetupItemImage(defaultPreset.defaultImage);
         setSetupItemPrompt(defaultPreset.defaultPrompt);
       }
+      if (currentUser.role === 'owner' || currentUser.role === 'director') {
+        void fetchDashboardNagatoSetupStatusApi()
+          .then((s) => setNagatoSetup(s))
+          .catch(() => undefined);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not load dashboard.';
       const isAuthErr = /sign in|session expired|unauthorized|token|authentication/i.test(msg);
@@ -441,7 +454,11 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const canEditSettings = isOwner || currentUser.role === 'director' || (!myPerms.readOnly && myPerms.manageWallet);
   const canEditDestination = isOwner || currentUser.role === 'director';
 
-  const paidTxs = useMemo(() => transactions.filter((t) => t.status === 'paid'), [transactions]);
+  const customerTxs = useMemo(
+    () => transactions.filter((t) => !t.kind || t.kind === 'campaign_payment'),
+    [transactions]
+  );
+  const paidTxs = useMemo(() => customerTxs.filter((t) => t.status === 'paid'), [customerTxs]);
   const totalRaised = useMemo(
     () => paidTxs.reduce((s, t) => s + t.grossAmountKes, 0),
     [paidTxs]
@@ -463,7 +480,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
   const filteredTxs = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
-    return transactions.filter((t) => {
+    return customerTxs.filter((t) => {
       if (txCampaignFilter !== 'all' && t.campaignId !== txCampaignFilter) return false;
       if (!q) return true;
       return (
@@ -474,7 +491,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         (t.campaignTitle || '').toLowerCase().includes(q)
       );
     });
-  }, [transactions, txSearch, txCampaignFilter]);
+  }, [customerTxs, txSearch, txCampaignFilter]);
 
   const exportCsv = () => {
     const headers = [
@@ -1427,14 +1444,40 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     ? `Saved: ${org.destination.type.toUpperCase()} ${org.destination.shortCode}`
                     : 'Not connected yet — add your number to enable live checkouts.'}
                 </p>
-                {canEditDestination && (
-                  <button
-                    type="submit"
-                    className="px-5 py-2.5 rounded-xl bg-[#0B1026] dark:bg-[#2563EB] hover:opacity-95 text-white text-xs sm:text-sm font-semibold cursor-pointer"
-                  >
-                    Save Payout Number
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {canEditDestination && nagatoSetup?.configured && !nagatoSetup.has_mpesa && (
+                    <button
+                      type="button"
+                      disabled={launchingWizard}
+                      onClick={async () => {
+                        setLaunchingWizard(true);
+                        try {
+                          const res = await startDashboardNagatoSetupApi();
+                          if (res.wizard_url) {
+                            window.location.href = res.wizard_url;
+                          } else {
+                            showToast('Setup wizard URL unavailable. Contact support.');
+                          }
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Could not launch setup wizard.');
+                        } finally {
+                          setLaunchingWizard(false);
+                        }
+                      }}
+                      className="px-4 py-2.5 rounded-xl border border-[#2563EB] text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/10 text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      {launchingWizard ? 'Opening Wizard...' : 'Set up Till/Paybill'}
+                    </button>
+                  )}
+                  {canEditDestination && (
+                    <button
+                      type="submit"
+                      className="px-5 py-2.5 rounded-xl bg-[#0B1026] dark:bg-[#2563EB] hover:opacity-95 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      Save Payout Number
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
 
@@ -1695,22 +1738,45 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               </div>
 
               {isOrgLive ? (
-                <div className="rounded-2xl border border-[#0D9488]/40 bg-[#0D9488]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-bold text-[#0F766E] dark:text-[#2DD4BF]">
-                      Live on fundtracka.store/c/{org.slug}
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                      Receiving payments straight to {org.destination.type.toUpperCase()} {org.destination.shortCode}.
-                    </p>
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-[#0D9488]/40 bg-[#0D9488]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-[#0F766E] dark:text-[#2DD4BF]">
+                        Live on fundtracka.store/c/{org.slug}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                        Receiving payments straight to {org.destination.type.toUpperCase()} {org.destination.shortCode}.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate({ name: 'publicOrg', slug: org.slug })}
+                      className="px-4 py-2 rounded-xl bg-[#0D9488] text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      Open Live Page
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ name: 'publicOrg', slug: org.slug })}
-                    className="px-4 py-2 rounded-xl bg-[#0D9488] text-white text-xs font-semibold cursor-pointer shrink-0"
-                  >
-                    Open Live Page
-                  </button>
+                  {org.walletBalanceKes < (org.lowBalanceThresholdKes || 200) && (
+                    <div className="rounded-2xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                          {org.walletBalanceKes <= 0
+                            ? 'Top up your Service Wallet to accept payments'
+                            : 'Your Service Wallet float is running low'}
+                        </p>
+                        <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                          Current balance: {formatKes(org.walletBalanceKes, true)}. Your prepaid Service Wallet pays for M-Pesa transaction costs and optional WhatsApp receipts (min top-up KES 200).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab('wallet')}
+                        className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                      >
+                        Top Up Service Wallet
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 canManageWallet && (
@@ -1800,6 +1866,9 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                         {planPayError}
                       </p>
                     )}
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Note: Your plan unlocks the platform and starts with a <strong>KES 0.00 Service Wallet</strong> (no free credit). After activating, top up your prepaid Service Wallet (min KES 200) to cover M-Pesa transaction costs and optional WhatsApp receipts.
+                    </p>
                   </div>
                 )
               )}
@@ -1809,7 +1878,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
         {effectiveTab === 'overview' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
-            {!isOrgLive && (
+            {!isOrgLive ? (
               <div className="rounded-2xl border border-[#2563EB]/30 bg-[#2563EB]/8 dark:bg-[#2563EB]/15 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-[#0B1026] dark:text-white">
@@ -1827,7 +1896,27 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   Open Setup
                 </button>
               </div>
-            )}
+            ) : org.walletBalanceKes < (org.lowBalanceThresholdKes || 200) ? (
+              <div className="rounded-2xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                    {org.walletBalanceKes <= 0
+                      ? 'Service Wallet balance is KES 0.00 — top up for transaction costs'
+                      : `Service Wallet low (${formatKes(org.walletBalanceKes, true)})`}
+                  </p>
+                  <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                    Your prepaid Service Wallet covers M-Pesa transaction processing costs and optional WhatsApp receipts. Top up (min KES 200) so clients can complete payments smoothly.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('wallet')}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  Top Up Wallet
+                </button>
+              </div>
+            ) : null}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
               <div className="min-w-0">
@@ -1891,13 +1980,25 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">After expenses</p>
               </div>
-              <div className="ft-snap-card bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setTab('wallet')}
+                className="ft-snap-card text-left bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 hover:border-[#2563EB]/60 rounded-2xl p-3.5 sm:p-5 min-w-0 transition-colors cursor-pointer"
+              >
                 <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400">Service Wallet</p>
-                <p className="font-mono-num text-lg sm:text-2xl font-bold text-[#2563EB] dark:text-[#60A5FA] mt-1 truncate">
+                <p
+                  className={`font-mono-num text-lg sm:text-2xl font-bold mt-1 truncate ${
+                    org.walletBalanceKes <= 0
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-[#2563EB] dark:text-[#60A5FA]'
+                  }`}
+                >
                   {formatKes(org.walletBalanceKes, true)}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">{waLogs.length} receipts sent</p>
-              </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+                  {org.walletBalanceKes <= 0 ? 'Top up for tx costs →' : 'For transaction costs'}
+                </p>
+              </button>
             </div>
 
             {/* One-tap WhatsApp Receipt Toggle */}
@@ -2899,8 +3000,8 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   <p className="font-mono-num text-3xl sm:text-4xl font-bold mt-1">
                     {formatKes(org.walletBalanceKes, true)}
                   </p>
-                  <p className="text-xs text-white/75 mt-2 max-w-md">
-                    Covers standard per-payment M-Pesa processing fees (Free RSVP = KES 0) and KES {waFee} automated WhatsApp receipts.
+                  <p className="text-xs text-white/80 mt-2 max-w-md leading-relaxed">
+                    Separate from your plan — top up this prepaid wallet strictly for <strong>transaction costs</strong>: per-payment M-Pesa STK processing fees (Free RSVP = KES 0) and KES {waFee} optional WhatsApp receipts. New accounts start at KES 0.00 with no free credit.
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px] font-semibold text-white/90 w-fit">
