@@ -325,8 +325,8 @@ export default function App() {
         { title: string; desc: string; path: string; robots?: string }
       > = {
         home: {
-          title: 'FundTracka – Direct M-Pesa QR Links & Fund Tracking',
-          desc: 'One click-and-pay M-Pesa link and event ticketing platform straight into your own Till or Paybill. QR door tickets, branded receipts, and a 7-day free trial.',
+          title: 'FundTracka – M-Pesa Payment Links & Event Ticketing Kenya',
+          desc: 'Create click-and-pay M-Pesa links and sell event tickets with QR door check-in. Money goes straight to your own Till or Paybill. Start your 7-day free trial.',
           path: '/',
         },
         about: {
@@ -340,8 +340,8 @@ export default function App() {
           path: '/contact',
         },
         pricing: {
-          title: 'FundTracka Pricing – Simple KES Plans & Fee Breakdown',
-          desc: 'Transparent KES plans with Event Pass, Organization, and Business Pro packages, optional WhatsApp receipts, and prepaid service wallet details.',
+          title: 'FundTracka Pricing – 7-Day Free Trial & Simple KES Plans',
+          desc: 'Start free for 7 days. Transparent KES plans with Event Pass, Organization, and Business Pro packages, promo coupons, and prepaid service wallet details.',
           path: '/pricing',
         },
         privacy: {

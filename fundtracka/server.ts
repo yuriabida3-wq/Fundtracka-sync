@@ -368,7 +368,14 @@ function buildDynamicHtml(
     : `${hostBase}${rawOgImg.startsWith('/') ? '' : '/'}${rawOgImg}`;
   const safeOgImg = escapeHtmlAttr(absoluteOgImg);
 
-  const html = templateHtml
+  const isHomeAlias =
+    req.path === '/' ||
+    req.path === '' ||
+    req.path === '/simulator' ||
+    req.path === '/journey' ||
+    req.path === '/businesses';
+
+  let html = templateHtml
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
     .replace(
       /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
@@ -409,15 +416,17 @@ function buildDynamicHtml(
     .replace(
       /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
       `<meta name="twitter:image" content="${safeOgImg}" />`
-    )
-    .replace(
-      '</head>',
+    );
+
+  if (!isHomeAlias && seo.jsonLd) {
+    html = html.replace(
+      /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
       () =>
-        seo.jsonLd
-          ? `<script type="application/ld+json">${JSON.stringify(seo.jsonLd).replace(/<\//g, '<\\/')}</script>\n  </head>`
-          : '</head>'
-    )
-    .replace('<div id="root"></div>', () => `<div id="root">${seo.bodyHtml}</div>`);
+        `<script type="application/ld+json">${JSON.stringify(seo.jsonLd).replace(/<\//g, '<\\/')}</script>`
+    );
+  }
+
+  html = html.replace('<div id="root"></div>', () => `<div id="root">${seo.bodyHtml}</div>`);
 
   return { html, statusCode: seo.statusCode };
 }
