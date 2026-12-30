@@ -47,7 +47,6 @@ import {
   addTeamMemberApi,
   deleteCampaignApi,
   deleteExpenseApi,
-  fetchDashboardNagatoSetupStatusApi,
   fetchDashboardOverview,
   fetchPaymentStatus,
   logoutOrg,
@@ -56,7 +55,6 @@ import {
   removeTeamMemberApi,
   saveCampaignApi,
   setOrgToken,
-  startDashboardNagatoSetupApi,
   topUpWalletApi,
   updateMemberPermissionsApi,
   updateOrderFulfillmentApi,
@@ -396,12 +394,6 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [uploadingSetupImg, setUploadingSetupImg] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [nagatoSetup, setNagatoSetup] = useState<{
-    configured?: boolean;
-    has_mpesa: boolean;
-    channel_id: number | null;
-  } | null>(null);
-  const [launchingWizard, setLaunchingWizard] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -477,11 +469,6 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         setSetupItemCategoryLabel(defaultPreset.defaultCategoryLabel);
         setSetupItemImage(defaultPreset.defaultImage);
         setSetupItemPrompt(defaultPreset.defaultPrompt);
-      }
-      if (currentUser.role === 'owner' || currentUser.role === 'director') {
-        void fetchDashboardNagatoSetupStatusApi()
-          .then((s) => setNagatoSetup(s))
-          .catch(() => undefined);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not load dashboard.';
@@ -1629,43 +1616,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               </div>
 
               {canEditDestination && (
-                <div className="rounded-2xl border border-[#2563EB]/25 bg-[#2563EB]/6 dark:bg-[#2563EB]/12 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#0B1026] dark:text-white">
-                      {nagatoSetup?.has_mpesa
-                        ? 'M-Pesa Till / Paybill connected via setup wizard'
-                        : 'Guided Till & Paybill Setup Wizard (Recommended)'}
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                      {nagatoSetup?.has_mpesa
-                        ? 'Your checkout routing is connected and ready for live M-Pesa prompts.'
-                        : 'Link your Buy Goods Till or Paybill in under 2 minutes with zero manual configuration.'}
-                    </p>
-                  </div>
-                  {!nagatoSetup?.has_mpesa && (
-                    <button
-                      type="button"
-                      disabled={launchingWizard}
-                      onClick={async () => {
-                        setLaunchingWizard(true);
-                        try {
-                          const res = await startDashboardNagatoSetupApi();
-                          if (res.wizard_url) {
-                            window.location.href = res.wizard_url;
-                          } else {
-                            showToast('Setup wizard is not ready yet. Save your Till or Paybill below or contact support.');
-                          }
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : 'Could not open the setup wizard.');
-                        } finally {
-                          setLaunchingWizard(false);
-                        }
-                      }}
-                      className="shrink-0 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      {launchingWizard ? 'Opening Wizard...' : 'Open Setup Wizard'}
-                    </button>
-                  )}
+                <div className="rounded-2xl border border-[#2563EB]/20 bg-[#2563EB]/6 dark:bg-[#2563EB]/12 p-3.5 text-xs text-slate-600 dark:text-slate-300">
+                  <p className="font-semibold text-[#0B1026] dark:text-white">
+                    Direct Till or Paybill connection
+                  </p>
+                  <p className="mt-0.5">
+                    Enter your Safaricom Buy Goods Till or Paybill below. FundTracka registers a dedicated channel for your workspace automatically so customer payments settle directly to you.
+                  </p>
                 </div>
               )}
 

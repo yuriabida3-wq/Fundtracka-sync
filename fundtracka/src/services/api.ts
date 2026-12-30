@@ -463,18 +463,6 @@ export function fetchOperatorNagatoWalletApi() {
   return request<NagatoWalletBalance>('/operator/nagato/wallet/balance', {}, 'operator');
 }
 
-export function fetchDashboardNagatoSetupStatusApi() {
-  return request<NagatoSetupStatus>('/dashboard/nagato/setup/status', {}, 'org');
-}
-
-export function startDashboardNagatoSetupApi() {
-  return request<{ ticket: string; expires_at: string; wizard_url: string }>(
-    '/dashboard/nagato/setup/start',
-    { method: 'POST', body: JSON.stringify({}) },
-    'org'
-  );
-}
-
 export function savePlatformChannelApi(payload: Partial<PlatformBillingChannel>) {
   return request<{ ok: boolean; settings: PlatformSettings; message: string }>(
     '/operator/platform-channel',

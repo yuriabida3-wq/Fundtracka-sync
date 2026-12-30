@@ -183,11 +183,18 @@ export async function getNagatoWalletBalance(): Promise<NagatoWalletBalance> {
   };
 }
 
-function buildNagatoCallbackUrl(appUrl: string): string | undefined {
+export function buildNagatoCallbackUrl(appUrl: string): string | undefined {
   if (!appUrl) return undefined;
   try {
     const parsed = new URL(appUrl);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (parsed.protocol === 'https:') {
+      return `${appUrl}/api/v1/webhooks/nagato`;
+    }
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
       return `${appUrl}/api/v1/webhooks/nagato`;
     }
   } catch {

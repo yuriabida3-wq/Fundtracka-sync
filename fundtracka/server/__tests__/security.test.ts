@@ -472,3 +472,20 @@ test('SEO page for business store emits Product JSON-LD and keeps collected tota
   assert.match(meta.bodyHtml, /1 in stock/i);
 });
 
+test('buildNagatoCallbackUrl enforces HTTPS in production and allows localhost HTTP only in dev', async () => {
+  const { buildNagatoCallbackUrl } = await import('../integrations');
+  const prevEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    assert.equal(buildNagatoCallbackUrl('https://fundtracka.store'), 'https://fundtracka.store/api/v1/webhooks/nagato');
+    assert.equal(buildNagatoCallbackUrl('http://fundtracka.store'), undefined);
+    assert.equal(buildNagatoCallbackUrl('http://127.0.0.1:3100'), undefined);
+
+    process.env.NODE_ENV = 'development';
+    assert.equal(buildNagatoCallbackUrl('http://127.0.0.1:3100'), 'http://127.0.0.1:3100/api/v1/webhooks/nagato');
+    assert.equal(buildNagatoCallbackUrl('http://insecure.example.com'), undefined);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+});
+

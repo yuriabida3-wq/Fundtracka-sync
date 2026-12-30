@@ -1143,16 +1143,26 @@ async function startServer() {
       if (
         !isFreeTicket &&
         cfg.paymentMode === 'nagato' &&
-        (org.destination.channelStatus !== 'registered' || !org.destination.payheroChannelId)
+        (org.destination.channelStatus === 'pending' ||
+          (org.destination.channelStatus !== 'verified' && !org.destination.payheroChannelId))
       ) {
-        const reg = await autoRegisterPayHeroChannel(org, org.destination);
-        const updatedDest = updateOrgDestination(org.id, {
-          ...org.destination,
-          payheroChannelId: reg.channelId || org.destination.payheroChannelId,
-          channelStatus: reg.status,
-          registeredAtMs: Date.now(),
-        });
-        activeOrg = updatedDest?.org || org;
+        try {
+          const reg = await autoRegisterPayHeroChannel(org, org.destination);
+          const updatedDest = updateOrgDestination(org.id, {
+            ...org.destination,
+            payheroChannelId: reg.channelId || org.destination.payheroChannelId,
+            channelStatus: reg.status,
+            registeredAtMs: Date.now(),
+          });
+          activeOrg = updatedDest?.org || org;
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Could not register this business Till or Paybill with M-Pesa gateway. Please try again.';
+          res.status(502).json({ error: msg });
+          return;
+        }
       }
 
       const tx = createPendingTransaction({
@@ -1568,16 +1578,29 @@ async function startServer() {
       };
       let updatedOrg: typeof created.org | null = null;
       if (rawShortCode) {
-        reg = await autoRegisterPayHeroChannel(created.org, created.org.destination);
-        const destRes = updateOrgDestination(created.org.id, {
-          ...created.org.destination,
-          payheroChannelId: reg.channelId,
-          channelStatus: reg.status,
-          registeredAtMs: Date.now(),
-        });
-        updatedOrg = destRes?.org || null;
-        if (destRes?.trialJustStarted || Boolean(created.org.trialStartedAtMs)) {
-          void sendLifecycleWhatsApp('trial_live', destRes?.org || created.org, { ownerName: created.user.name }).catch(() => undefined);
+        try {
+          reg = await autoRegisterPayHeroChannel(created.org, created.org.destination);
+          const destRes = updateOrgDestination(created.org.id, {
+            ...created.org.destination,
+            payheroChannelId: reg.channelId,
+            channelStatus: reg.status,
+            registeredAtMs: Date.now(),
+          });
+          updatedOrg = destRes?.org || null;
+        } catch (err) {
+          console.warn(
+            '[register] Nagato channel registration deferred:',
+            err instanceof Error ? err.message : String(err)
+          );
+          reg = {
+            channelId: 0,
+            status: 'pending',
+            message:
+              'Account created and 7-day trial started! Your Till/Paybill channel will sync automatically on your first payment or when you re-save in Setup.',
+          };
+        }
+        if (updatedOrg?.trialStartedAtMs || Boolean(created.org.trialStartedAtMs)) {
+          void sendLifecycleWhatsApp('trial_live', updatedOrg || created.org, { ownerName: created.user.name }).catch(() => undefined);
         }
       } else {
         void sendLifecycleWhatsApp('welcome', created.org, { ownerName: created.user.name }).catch(() => undefined);
@@ -1821,34 +1844,21 @@ async function startServer() {
     })
   );
 
-  // Nagato Orchestrator Setup Wizard proxy (Owner/Director can check/run before plan payment)
-  api.get(
-    '/dashboard/nagato/setup/status',
-    requireOrgAuth,
-    asyncRoute(async (req, res) => {
-      const user = getOrgUserById(req.sessionUserId!);
-      if (!user || (user.role !== 'owner' && user.role !== 'director')) {
-        res.status(403).json({ error: 'Only Owner or Director accounts can view gateway setup status.' });
-        return;
-      }
-      const status = await getNagatoSetupStatus();
-      res.json(status);
-    })
-  );
+  // Platform Nagato Orchestrator Setup Wizard is strictly Operator-only (/operator/nagato/setup/*)
+  // because setup/complete writes the single app-wide payhero_channel_id_override in Nagato.
+  // Tenant businesses connect their own Till/Paybill via per-org /dashboard/destination channel mapping.
+  api.get('/dashboard/nagato/setup/status', requireOrgAuth, (_req, res) => {
+    res.status(403).json({
+      error: 'Connect your business Till or Paybill directly in the Setup form below.',
+    });
+  });
 
-  api.post(
-    '/dashboard/nagato/setup/start',
-    requireOrgAuth,
-    asyncRoute(async (req, res) => {
-      const user = getOrgUserById(req.sessionUserId!);
-      if (!user || (user.role !== 'owner' && user.role !== 'director')) {
-        res.status(403).json({ error: 'Only Owner or Director accounts can launch the Till/Paybill wizard.' });
-        return;
-      }
-      const result = await startNagatoSetupWizard();
-      res.json(result);
-    })
-  );
+  api.post('/dashboard/nagato/setup/start', requireOrgAuth, (_req, res) => {
+    res.status(403).json({
+      error:
+        'The platform setup wizard is restricted to FundTracka operators. Connect your business Till or Paybill directly in the Setup form below.',
+    });
+  });
 
   api.post('/dashboard/campaigns', requireOrgAuth, (req, res) => {
     const user = getOrgUserById(req.sessionUserId!);
