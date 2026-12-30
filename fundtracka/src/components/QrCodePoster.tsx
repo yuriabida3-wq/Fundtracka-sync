@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, Download, Printer, ShieldCheck, X } from 'lucide-react';
 import type { Campaign, Organization, PublicOrganization } from '../types/fundtracka';
+import {
+  buildBrandHeroGradient,
+  getContrastTextColor,
+  normalizeBrandHex,
+} from '../utils/brandTheme';
 
 interface QrPosterProps {
   org: Organization | PublicOrganization;
@@ -83,9 +88,16 @@ export function QrPosterCard({ org, campaign, shareUrl, onClose, asModal = false
     link.click();
   };
 
+  const brandHex = normalizeBrandHex(org.brandColor);
+  const brandCtaText = getContrastTextColor(brandHex);
+  const headerGradient = buildBrandHeroGradient(brandHex);
+
   const content = (
     <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 rounded-3xl overflow-hidden max-w-md w-full min-w-0 max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col print-surface shadow-2xl">
-      <div className="shrink-0 bg-gradient-to-r from-[#2563EB] to-[#0D9488] text-white px-4 sm:px-6 py-4 flex items-start justify-between gap-3">
+      <div
+        className="shrink-0 text-white px-4 sm:px-6 py-4 flex items-start justify-between gap-3"
+        style={{ background: headerGradient }}
+      >
         <div className="flex items-center gap-3 min-w-0">
           {org.logoUrl && (
             <img
@@ -95,7 +107,7 @@ export function QrPosterCard({ org, campaign, shareUrl, onClose, asModal = false
             />
           )}
           <div className="min-w-0">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100 mb-0.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-white/80 mb-0.5">
               FundTracka Direct Pay Poster
             </p>
             <h3 className="font-display text-lg sm:text-xl font-bold leading-tight text-white break-words">
@@ -155,7 +167,8 @@ export function QrPosterCard({ org, campaign, shareUrl, onClose, asModal = false
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-opacity hover:opacity-95 cursor-pointer whitespace-nowrap"
+            style={{ backgroundColor: brandHex, color: brandCtaText }}
           >
             <Download className="w-4 h-4 shrink-0" />
             Download QR

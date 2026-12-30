@@ -6,6 +6,18 @@
     "businessPlanKes": 2900,
     "whatsappUnitFeeKes": 1.5,
     "payheroWhatsappWholesaleKes": 0.6,
+    "trialEnabled": true,
+    "trialDays": 7,
+    "promoBannerEnabled": true,
+    "promoBannerText": "Launch Offer: Get a 7-day free trial once your Till or Paybill is linked — plus 20% off your first plan.",
+    "promoBannerCouponCode": "LAUNCH20",
+    "promoBannerCta": "Start Free Trial",
+    "lifecycleWhatsappEnabled": true,
+    "welcomeWhatsappTemplate": "Welcome to FundTracka, {name}! Your workspace \"{org}\" ({link}) is ready. Next step: connect your M-Pesa Till or Paybill inside Setup to unlock your {trialDays}-day free trial.",
+    "trialLiveWhatsappTemplate": "Your FundTracka page \"{org}\" is now live! Share {link} so customers can click and pay via M-Pesa. Your {trialDays}-day free trial runs until {trialEnd}.",
+    "trialReminderWhatsappTemplate": "Heads up {name}: your FundTracka free trial for \"{org}\" ends on {trialEnd}. Pick a plan inside your dashboard so your payment link {link} stays live without interruption.",
+    "trialExpiredWhatsappTemplate": "Your FundTracka free trial for \"{org}\" has ended and {link} is temporarily paused. Sign in to choose a plan (or apply a coupon) to resume payments right away.",
+    "planActivatedWhatsappTemplate": "Thank you {name}! Your {plan} for \"{org}\" is active. Your payment link {link} is live and ready for M-Pesa payments.",
     "markupTiers": [
       {
         "id": "tier-micro",
@@ -67,7 +79,9 @@
         "registeredAtMs": 1798300142724,
         "payheroChannelId": 5264
       },
-      "createdAtMs": 1798300142643
+      "createdAtMs": 1798300142643,
+      "showPublicTotals": false,
+      "linkStyle": "classic"
     },
     {
       "id": "org_grace_chapel",
@@ -96,7 +110,9 @@
         "registeredAtMs": 1794669924995
       },
       "createdAtMs": 1794410724995,
-      "showPublicExpenses": true
+      "showPublicExpenses": true,
+      "showPublicTotals": true,
+      "linkStyle": "classic"
     },
     {
       "id": "org_acacia_court",
@@ -126,7 +142,9 @@
         "registeredAtMs": 1795274724995
       },
       "createdAtMs": 1795015524995,
-      "showPublicExpenses": true
+      "showPublicExpenses": true,
+      "showPublicTotals": false,
+      "linkStyle": "classic"
     },
     {
       "id": "org_impact_gala",
@@ -156,7 +174,9 @@
         "registeredAtMs": 1796743524995
       },
       "createdAtMs": 1796570724995,
-      "showPublicExpenses": true
+      "showPublicExpenses": true,
+      "showPublicTotals": false,
+      "linkStyle": "classic"
     }
   ],
   "users": [
@@ -1240,5 +1260,6 @@
       "createdAtMs": 1797953135995
     }
   ],
-  "crmApiKeys": []
+  "crmApiKeys": [],
+  "coupons": []
 }

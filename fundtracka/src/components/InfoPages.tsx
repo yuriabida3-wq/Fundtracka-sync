@@ -2,14 +2,16 @@ import { useState } from 'react';
 import {
   ArrowRight,
   Check,
+  Copy,
   Lock,
   Mail,
   QrCode,
   ShieldCheck,
+  Tag,
   Ticket,
   Users,
 } from 'lucide-react';
-import type { PlatformSettings } from '../types/fundtracka';
+import type { PlatformSettings, PublicCouponSummary } from '../types/fundtracka';
 import { DEFAULT_MARKUP_TIERS, formatKes, PAYHERO_BASE_TIERS } from '../utils/fees';
 import { resolveSiteContent } from '../utils/siteContent';
 import { SiteFooter } from './SiteFooter';
@@ -17,6 +19,7 @@ import type { AppRoute } from './TopBar';
 
 interface InfoPageProps {
   settings?: PlatformSettings | null;
+  publicCoupons?: PublicCouponSummary[];
   onNavigate: (route: AppRoute) => void;
 }
 
@@ -25,24 +28,35 @@ export function AboutPage({ settings, onNavigate }: InfoPageProps) {
   return (
     <div className="flex flex-col min-h-[calc(100vh-5rem)]">
       <main className="flex-1 max-w-5xl w-full mx-auto px-5 sm:px-8 py-10 sm:py-16">
-        <p className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#60A5FA]">
-          About FundTracka
-        </p>
-        <h1 className="mt-2 font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#0B1026] dark:text-white">
-          Simple M-Pesa payment links &amp; fund tracking for Kenya
-        </h1>
-        <p className="mt-4 text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-3xl leading-relaxed">
-          FundTracka turns any Kenyan M-Pesa Buy Goods Till, Paybill, or Bank account into a
-          shareable payment link and printable QR poster—built for retail shops, salons, clinics,
-          landlords, churches, schools, chamas, freelancers, and event organizers.
-        </p>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
+          <div className="md:col-span-7">
+            <p className="text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+              About FundTracka
+            </p>
+            <h1 className="mt-2 font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#0B1026] dark:text-white">
+              Click-and-pay M-Pesa links &amp; event ticketing for Kenya
+            </h1>
+            <p className="mt-4 text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-3xl leading-relaxed">
+              FundTracka turns any Kenyan M-Pesa Buy Goods Till or Paybill into a shareable payment
+              link, event ticket storefront, and printable QR poster—built for event organizers,
+              shops, salons, clinics, landlords, churches, schools, and freelancers.
+            </p>
+          </div>
+          <div className="md:col-span-5 rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 h-56 sm:h-64 bg-slate-100 dark:bg-slate-800">
+            <img
+              src={site.aboutBannerImageUrl}
+              alt="Kenyan organizations using FundTracka M-Pesa payment links and QR tickets"
+              className="w-full h-full object-cover"
+            />
+          </div>
+        </div>
 
         <section className="mt-10 grid grid-cols-1 sm:grid-cols-2 gap-5">
           {[
             {
               icon: ShieldCheck,
-              title: 'Direct to Your Own Account',
-              text: 'Payments are routed straight to your own registered Till, Paybill, or Bank account. FundTracka does not hold or pool your customer funds.',
+              title: 'Direct to Your Own Till or Paybill',
+              text: 'Payments settle straight into your own registered Safaricom Buy Goods Till or Paybill. FundTracka does not hold or pool your customer funds.',
             },
             {
               icon: Users,
@@ -120,8 +134,8 @@ export function ContactPage({ settings, onNavigate }: InfoPageProps) {
           Contact FundTracka
         </h1>
         <p className="mt-4 text-base text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
-          Need help connecting a Till, Paybill, or Bank account, understanding billing, exporting
-          your records, or deleting an account? Email our team directly.
+          Need help connecting your M-Pesa Till or Paybill, selling event tickets, applying a
+          promo coupon, or exporting your records? Email our team directly.
         </p>
 
         <div className="mt-8 p-6 sm:p-8 rounded-3xl bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 shadow-xs max-w-xl">
@@ -162,17 +176,26 @@ export function ContactPage({ settings, onNavigate }: InfoPageProps) {
   );
 }
 
-export function PricingPage({ settings, onNavigate }: InfoPageProps) {
+export function PricingPage({ settings, publicCoupons = [], onNavigate }: InfoPageProps) {
   const site = resolveSiteContent(settings?.siteContent);
   const [billing, setBilling] = useState<'monthly' | 'annual'>('monthly');
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const eventPrice = settings?.eventPlanKes ?? 800;
   const orgMonthly = settings?.monthlyPlanKes ?? 1200;
   const bizMonthly = settings?.businessPlanKes ?? 2900;
   const waFee = settings?.whatsappUnitFeeKes ?? 1.5;
+  const trialEnabled = settings?.trialEnabled !== false;
+  const trialDays = settings?.trialDays ?? 7;
 
   const orgDisplay = billing === 'annual' ? Math.round(orgMonthly * 0.8) : orgMonthly;
   const bizDisplay = billing === 'annual' ? Math.round(bizMonthly * 0.8) : bizMonthly;
+
+  const handleCopyCoupon = (code: string) => {
+    navigator.clipboard?.writeText(code).catch(() => undefined);
+    setCopiedCode(code);
+    window.setTimeout(() => setCopiedCode((cur) => (cur === code ? null : cur)), 1800);
+  };
 
   return (
     <div className="flex flex-col min-h-[calc(100vh-5rem)]">
@@ -185,9 +208,10 @@ export function PricingPage({ settings, onNavigate }: InfoPageProps) {
             FundTracka Pricing
           </h1>
           <p className="mt-3 text-base text-slate-600 dark:text-slate-300">
-            Free to sign up (KES 0.00 starting wallet — no free credit). Paid plans start at KES 800,
-            plus prepaid service wallet top-ups (from KES 200) strictly for M-Pesa transaction costs
-            and optional WhatsApp receipts.
+            {trialEnabled
+              ? `Start with a ${trialDays}-day free trial once you link your Till or Paybill (KES 0.00 starting wallet — no free credit).`
+              : 'Get started free and pick a package when ready to go live.'}{' '}
+            Paid plans start at KES {eventPrice.toLocaleString('en-KE')}, promo coupons work at checkout, and prepaid Service Wallet top-ups (from KES 200) cover M-Pesa transaction costs and optional WhatsApp receipts.
           </p>
 
           <div className="mt-6 inline-flex items-center p-1 rounded-xl bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700">
@@ -215,6 +239,57 @@ export function PricingPage({ settings, onNavigate }: InfoPageProps) {
             </button>
           </div>
         </div>
+
+        {(trialEnabled || publicCoupons.length > 0) && (
+          <section className="mt-8 rounded-2xl border border-[#0D9488]/30 bg-white dark:bg-[#0F1629] p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+            <div className="space-y-1 min-w-0">
+              <p className="text-xs font-bold text-[#0D9488] dark:text-[#2DD4BF] inline-flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 shrink-0" />
+                {trialEnabled ? `${trialDays}-Day Free Launch Trial Active` : 'Launch Promo Coupons'}
+              </p>
+              <p className="text-sm font-medium text-[#0B1026] dark:text-white">
+                {settings?.promoBannerText ||
+                  `Try every feature free for ${trialDays} days once you link your Till or Paybill.`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {publicCoupons.slice(0, 3).map((c) => {
+                const benefit =
+                  c.discountType === 'percent'
+                    ? c.value >= 100
+                      ? '100% off'
+                      : `${c.value}% off`
+                    : c.discountType === 'fixed_kes'
+                    ? `KES ${c.value} off`
+                    : `+${c.value}d trial`;
+                return (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => handleCopyCoupon(c.code)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] hover:border-[#2563EB] text-xs cursor-pointer"
+                  >
+                    <span className="font-mono-num font-bold text-[#2563EB] dark:text-[#60A5FA]">{c.code}</span>
+                    <span className="text-slate-600 dark:text-slate-300">· {benefit}</span>
+                    {copiedCode === c.code ? (
+                      <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'onboarding' })}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
+              >
+                {settings?.promoBannerCta || `Start ${trialDays}-day trial`}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </section>
+        )}
 
         <section className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
           <div className="rounded-3xl p-7 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 flex flex-col">
@@ -406,15 +481,15 @@ export function PrivacyPage({ settings, onNavigate }: InfoPageProps) {
           {[
             {
               title: 'Information We Store',
-              body: 'FundTracka stores account contact details, registered payment destination details (Till, Paybill, or Bank number), campaign or item records, expense entries, ticket codes, and transaction references needed to display dashboards and send optional WhatsApp receipts.',
+              body: 'FundTracka stores account contact details, registered M-Pesa Till or Paybill details, campaign or event ticket records, expense entries, ticket codes, and transaction references needed to display dashboards and send optional WhatsApp receipts.',
             },
             {
               title: 'How Information Is Used',
-              body: 'We do not sell, rent, or share donor, tenant, or customer phone numbers with third parties. Public organization pages strip internal service wallet balances, private contact emails, and internal payment channel IDs.',
+              body: 'We do not sell, rent, or share donor, attendee, tenant, or customer phone numbers with third parties. Public organization pages hide internal service wallet balances, private contact emails, and internal payment channel details.',
             },
             {
               title: 'Public Visibility Controls',
-              body: 'Organization owners decide whether collected totals, target goal progress bars, and expenses appear publicly on their payment page.',
+              body: 'Collected money totals, target goal progress bars, and expenses are hidden from public payment links by default. Organization owners can turn them on anytime from Settings.',
             },
             {
               title: 'Security Practices',

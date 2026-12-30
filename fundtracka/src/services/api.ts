@@ -1,5 +1,9 @@
 import type {
   Campaign,
+  Coupon,
+  CouponDiscountType,
+  CouponEvaluation,
+  CouponScope,
   CrmApiKeySummary,
   EventTicket,
   ExpenseRecord,
@@ -15,6 +19,7 @@ import type {
   PlanType,
   PlatformBillingChannel,
   PlatformSettings,
+  PublicCouponSummary,
   PublicEventListing,
   PublicOrgPayload,
   SiteContent,
@@ -72,7 +77,11 @@ async function request<T>(
 }
 
 export function fetchPublicStats() {
-  return request<{ totalTrackedKes: number; settings: PlatformSettings }>('/public/stats');
+  return request<{
+    totalTrackedKes: number;
+    settings: PlatformSettings;
+    publicCoupons?: PublicCouponSummary[];
+  }>('/public/stats');
 }
 
 export function fetchPublicEvents() {
@@ -88,7 +97,10 @@ export function checkSlugAvailability(slug: string) {
 }
 
 export function fetchPricingSettings() {
-  return request<{ settings: PlatformSettings }>('/pricing');
+  return request<{
+    settings: PlatformSettings;
+    publicCoupons?: PublicCouponSummary[];
+  }>('/pricing');
 }
 
 export function calculateFeeApi(amount: number) {
@@ -270,6 +282,7 @@ export function updateOrgSettingsApi(patch: Partial<Organization>) {
 export function updateOrgDestinationApi(destination: PaymentDestination) {
   return request<{
     organization: Organization;
+    trialJustStarted?: boolean;
     channelRegistration: { channelId: number; status: string; message: string };
   }>('/dashboard/destination', { method: 'POST', body: JSON.stringify(destination) }, 'org');
 }
@@ -318,13 +331,26 @@ export function payOrgPlanApi(payload: {
   planType: PlanType;
   billing?: 'monthly' | 'annual';
   phone?: string;
+  couponCode?: string;
 }) {
   return request<{
-    mode?: 'nagato' | 'sandbox';
+    mode?: 'nagato' | 'sandbox' | 'coupon_free' | 'coupon_trial';
     organization?: Organization;
     transaction?: Transaction;
     message?: string;
   }>('/dashboard/plan/pay', { method: 'POST', body: JSON.stringify(payload) }, 'org');
+}
+
+export function previewCouponApi(payload: {
+  code: string;
+  planType: PlanType;
+  billing?: 'monthly' | 'annual';
+}) {
+  return request<CouponEvaluation>(
+    '/dashboard/coupon/preview',
+    { method: 'POST', body: JSON.stringify(payload) },
+    'org'
+  );
 }
 
 /* ---------- Operator CRM Hub ---------- */
@@ -487,6 +513,41 @@ export function saveSiteContentApi(siteContent: Partial<SiteContent>) {
   return request<{ ok: boolean; settings: PlatformSettings; siteContent: Partial<SiteContent> }>(
     '/operator/site-content',
     { method: 'PUT', body: JSON.stringify({ siteContent }) },
+    'operator'
+  );
+}
+
+export function fetchOperatorCouponsApi() {
+  return request<{ coupons: Coupon[] }>('/operator/coupons', {}, 'operator');
+}
+
+export function saveOperatorCouponApi(payload: {
+  id?: string;
+  code: string;
+  description?: string;
+  discountType: CouponDiscountType;
+  value: number;
+  appliesTo: CouponScope;
+  maxRedemptions?: number;
+  expiresAtMs?: number | null;
+  active?: boolean;
+  showOnSite?: boolean;
+}) {
+  return request<{ coupon: Coupon }>(
+    '/operator/coupons',
+    { method: 'POST', body: JSON.stringify(payload) },
+    'operator'
+  );
+}
+
+export function deleteOperatorCouponApi(id: string) {
+  return request<{ ok: boolean }>(`/operator/coupons/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'operator');
+}
+
+export function extendOrgTrialApi(orgId: string, days: number) {
+  return request<{ organization: Organization; message: string }>(
+    `/operator/orgs/${encodeURIComponent(orgId)}/extend-trial`,
+    { method: 'POST', body: JSON.stringify({ days }) },
     'operator'
   );
 }

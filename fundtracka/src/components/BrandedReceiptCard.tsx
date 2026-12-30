@@ -11,6 +11,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import type { Campaign, EventTicket, Organization, PublicOrganization, Transaction } from '../types/fundtracka';
+import { darkenHex, getContrastTextColor, hexToRgba, normalizeBrandHex } from '../utils/brandTheme';
 import { formatKes } from '../utils/fees';
 import { QrCodeGraphic } from './QrCodePoster';
 
@@ -81,6 +82,10 @@ async function renderBrandedReceiptPng(params: {
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
+  const brandHex = normalizeBrandHex(org.brandColor);
+  const brandDeep = darkenHex(brandHex, 0.58);
+  const brandMid = darkenHex(brandHex, 0.3);
+
   // Header cover banner with campaign image + dark scrim
   const headerH = 290;
   const sameOrigin = campaign.imageUrl.startsWith('/') || campaign.imageUrl.startsWith('data:');
@@ -92,9 +97,9 @@ async function renderBrandedReceiptPng(params: {
     ctx.drawImage(coverImg, (width - drawW) / 2, (headerH - drawH) / 2, drawW, drawH);
   } else {
     const fallbackGrad = ctx.createLinearGradient(0, 0, width, headerH);
-    fallbackGrad.addColorStop(0, '#0B1026');
-    fallbackGrad.addColorStop(0.55, '#1E3A8A');
-    fallbackGrad.addColorStop(1, '#0D9488');
+    fallbackGrad.addColorStop(0, brandDeep);
+    fallbackGrad.addColorStop(0.55, brandMid);
+    fallbackGrad.addColorStop(1, brandHex);
     ctx.fillStyle = fallbackGrad;
     ctx.fillRect(0, 0, width, headerH);
   }
@@ -270,7 +275,7 @@ async function renderBrandedReceiptPng(params: {
   // QR right-side text
   const textX = 412;
   const textMaxW = width - 48 - 30 - textX;
-  ctx.fillStyle = '#2563EB';
+  ctx.fillStyle = brandHex;
   ctx.font = '800 20px system-ui, -apple-system, sans-serif';
   if (ticket) {
     ctx.fillText(
@@ -330,6 +335,8 @@ export function BrandedReceiptCard({
   onDone,
 }: BrandedReceiptCardProps) {
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const brandHex = normalizeBrandHex(org.brandColor);
+  const brandCtaText = getContrastTextColor(brandHex);
 
   const receiptCode = tx.mpesaReceipt || tx.reference;
   const formattedTime = new Date(tx.verifiedAtMs || tx.createdAtMs).toLocaleString('en-KE', {
@@ -474,10 +481,11 @@ export function BrandedReceiptCard({
               {tickets.map((t, idx) => (
                 <div
                   key={t.id}
-                  className="rounded-2xl p-3.5 bg-[#F7F8FC] dark:bg-[#0F1629] border-2 border-dashed border-[#2563EB]/45 space-y-2.5"
+                  className="rounded-2xl p-3.5 bg-[#F7F8FC] dark:bg-[#0F1629] border-2 border-dashed space-y-2.5"
+                  style={{ borderColor: hexToRgba(brandHex, 0.5) }}
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-mono-num font-bold text-[#2563EB] dark:text-[#60A5FA] inline-flex items-center gap-1">
+                    <span className="font-mono-num font-bold inline-flex items-center gap-1" style={{ color: brandHex }}>
                       <Ticket className="w-3.5 h-3.5" />
                       PASS {idx + 1} OF {tickets.length} · {t.shortCode}
                     </span>
@@ -573,7 +581,8 @@ export function BrandedReceiptCard({
       <button
         type="button"
         onClick={onDone}
-        className="no-print w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
+        className="no-print w-full py-2.5 rounded-xl text-sm font-semibold cursor-pointer transition-opacity hover:opacity-95"
+        style={{ backgroundColor: brandHex, color: brandCtaText }}
       >
         Done
       </button>

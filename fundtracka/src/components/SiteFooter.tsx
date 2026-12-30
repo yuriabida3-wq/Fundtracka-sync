@@ -78,6 +78,24 @@ export function SiteFooter({
             </li>
             <li>
               <a
+                href="/guides/sell-event-tickets-mpesa-qr-kenya"
+                onClick={handleLink({ name: 'guide', slug: 'sell-event-tickets-mpesa-qr-kenya' })}
+                className="hover:text-[#2563EB] dark:hover:text-[#60A5FA]"
+              >
+                Event Tickets &amp; QR Guide
+              </a>
+            </li>
+            <li>
+              <a
+                href="/guides/mpesa-payment-link-kenya"
+                onClick={handleLink({ name: 'guide', slug: 'mpesa-payment-link-kenya' })}
+                className="hover:text-[#2563EB] dark:hover:text-[#60A5FA]"
+              >
+                M-Pesa Payment Link Guide
+              </a>
+            </li>
+            <li>
+              <a
                 href="/guides/church-fundraising-mpesa-qr"
                 onClick={handleLink({ name: 'guide', slug: 'church-fundraising-mpesa-qr' })}
                 className="hover:text-[#2563EB] dark:hover:text-[#60A5FA]"

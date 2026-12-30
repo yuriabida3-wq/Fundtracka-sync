@@ -3,26 +3,32 @@ import {
   Activity,
   AlertTriangle,
   Building2,
+  CalendarClock,
   Check,
   CheckCircle2,
   Copy,
   Database,
   Image as ImageIcon,
   KeyRound,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Tag,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
   adjustOrgWalletCrmApi,
   claimOperatorApi,
+  deleteOperatorCouponApi,
+  extendOrgTrialApi,
   fetchCrmKeysApi,
   fetchCrmOrganizationsApi,
   fetchCrmOverviewApi,
   fetchCrmWhatsAppLogApi,
   fetchOperatorAuthStatus,
+  fetchOperatorCouponsApi,
   fetchOperatorNagatoSetupStatusApi,
   fetchOperatorNagatoWalletApi,
   issueCrmKeyApi,
@@ -30,6 +36,7 @@ import {
   pingNagatoApi,
   resetLiveDatabaseApi,
   revokeCrmKeyApi,
+  saveOperatorCouponApi,
   savePlatformChannelApi,
   saveSiteContentApi,
   setOperatorToken,
@@ -39,6 +46,9 @@ import {
   uploadOperatorImageApi,
 } from '../services/api';
 import type {
+  Coupon,
+  CouponDiscountType,
+  CouponScope,
   CrmApiKeySummary,
   DestinationType,
   HubHealthStatus,
@@ -104,6 +114,33 @@ export function OperatorCrmHub() {
   const [waFee, setWaFee] = useState(1.5);
   const [tiersDraft, setTiersDraft] = useState<MarkupTier[]>([]);
 
+  // Website Promo Banner & Launch Trial & Free Platform WhatsApp Updates
+  const [trialEnabled, setTrialEnabled] = useState(true);
+  const [trialDays, setTrialDays] = useState(7);
+  const [promoBannerEnabled, setPromoBannerEnabled] = useState(true);
+  const [promoBannerText, setPromoBannerText] = useState('');
+  const [promoBannerCouponCode, setPromoBannerCouponCode] = useState('LAUNCH20');
+  const [promoBannerCta, setPromoBannerCta] = useState('Start 7-day free trial');
+  const [lifecycleWaEnabled, setLifecycleWaEnabled] = useState(true);
+  const [waWelcomeTpl, setWaWelcomeTpl] = useState('');
+  const [waTrialLiveTpl, setWaTrialLiveTpl] = useState('');
+  const [waTrialReminderTpl, setWaTrialReminderTpl] = useState('');
+  const [waTrialExpiredTpl, setWaTrialExpiredTpl] = useState('');
+  const [waPlanActivatedTpl, setWaPlanActivatedTpl] = useState('');
+  const [savingTrialSettings, setSavingTrialSettings] = useState(false);
+
+  // Coupons & Promo Codes
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [couponCode, setCouponCode] = useState('');
+  const [couponDesc, setCouponDesc] = useState('');
+  const [couponType, setCouponType] = useState<CouponDiscountType>('percent');
+  const [couponValue, setCouponValue] = useState(20);
+  const [couponScope, setCouponScope] = useState<CouponScope>('all');
+  const [couponMaxUses, setCouponMaxUses] = useState(100);
+  const [couponExpiresDate, setCouponExpiresDate] = useState('');
+  const [couponShowOnSite, setCouponShowOnSite] = useState(true);
+  const [savingCoupon, setSavingCoupon] = useState(false);
+
   // Platform billing channel (your own channel ID for charging orgs)
   const [platChannelType, setPlatChannelType] = useState<DestinationType>('till');
   const [platShortCode, setPlatShortCode] = useState('');
@@ -129,25 +166,42 @@ export function OperatorCrmHub() {
   };
 
   const loadAll = async () => {
-    const [ov, orgRes, keyRes, waRes] = await Promise.all([
+    const [ov, orgRes, keyRes, waRes, couponRes] = await Promise.all([
       fetchCrmOverviewApi(),
       fetchCrmOrganizationsApi(),
       fetchCrmKeysApi(),
       fetchCrmWhatsAppLogApi(),
+      fetchOperatorCouponsApi().catch(() => ({ coupons: [] as Coupon[] })),
     ]);
     setOverview(ov);
     setOrgs(orgRes.organizations);
     setKeys(keyRes.keys);
     setWaLogs(waRes.logs);
+    setCoupons(couponRes.coupons);
     setMonthlyPlan(ov.settings.monthlyPlanKes);
     setBusinessPlan(ov.settings.businessPlanKes ?? 2900);
     setEventPlan(ov.settings.eventPlanKes);
     setWaFee(ov.settings.whatsappUnitFeeKes);
     setTiersDraft(ov.settings.markupTiers);
+    setTrialEnabled(ov.settings.trialEnabled !== false);
+    setTrialDays(ov.settings.trialDays ?? 7);
+    setPromoBannerEnabled(ov.settings.promoBannerEnabled !== false);
+    setPromoBannerText(
+      ov.settings.promoBannerText ||
+        'Launch Offer: Start free for 7 days when you link your Till or Paybill — use code LAUNCH20 for 20% off.'
+    );
+    setPromoBannerCouponCode(ov.settings.promoBannerCouponCode || 'LAUNCH20');
+    setPromoBannerCta(ov.settings.promoBannerCta || 'Start 7-day free trial');
+    setLifecycleWaEnabled(ov.settings.lifecycleWhatsappEnabled !== false);
+    setWaWelcomeTpl(ov.settings.welcomeWhatsappTemplate || '');
+    setWaTrialLiveTpl(ov.settings.trialLiveWhatsappTemplate || '');
+    setWaTrialReminderTpl(ov.settings.trialReminderWhatsappTemplate || '');
+    setWaTrialExpiredTpl(ov.settings.trialExpiredWhatsappTemplate || '');
+    setWaPlanActivatedTpl(ov.settings.planActivatedWhatsappTemplate || '');
     setSiteDraft(resolveSiteContent(ov.settings.siteContent));
     const ch = ov.settings.platformBillingChannel;
     if (ch) {
-      setPlatChannelType(ch.channelType);
+      setPlatChannelType(ch.channelType === 'paybill' ? 'paybill' : 'till');
       setPlatShortCode(ch.shortCode || '');
       setPlatAccountNumber(ch.accountNumber || '');
       setPlatAccountName(ch.accountName || 'FundTracka Platform');
@@ -233,6 +287,132 @@ export function OperatorCrmHub() {
       showToast('Packages, WhatsApp rate, and markup tiers saved live.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save pricing.');
+    }
+  };
+
+  const handleSaveTrialAndWhatsapp = async () => {
+    setSavingTrialSettings(true);
+    try {
+      await updateCrmSettingsApi({
+        trialEnabled,
+        trialDays: Math.max(1, Math.min(90, Math.round(Number(trialDays) || 7))),
+        promoBannerEnabled,
+        promoBannerText: promoBannerText.trim(),
+        promoBannerCouponCode: promoBannerCouponCode.trim().toUpperCase(),
+        promoBannerCta: promoBannerCta.trim(),
+        lifecycleWhatsappEnabled: lifecycleWaEnabled,
+        welcomeWhatsappTemplate: waWelcomeTpl.trim(),
+        trialLiveWhatsappTemplate: waTrialLiveTpl.trim(),
+        trialReminderWhatsappTemplate: waTrialReminderTpl.trim(),
+        trialExpiredWhatsappTemplate: waTrialExpiredTpl.trim(),
+        planActivatedWhatsappTemplate: waPlanActivatedTpl.trim(),
+      });
+      await loadAll();
+      showToast('Trial, promo banner & WhatsApp templates saved live.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save trial & marketing rules.');
+    } finally {
+      setSavingTrialSettings(false);
+    }
+  };
+
+  const handleCreateCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!cleaned) {
+      showToast('Enter a valid promo code (letters, numbers, dash, underscore).');
+      return;
+    }
+    setSavingCoupon(true);
+    try {
+      await saveOperatorCouponApi({
+        code: cleaned,
+        description: couponDesc.trim() || `${cleaned} promo`,
+        discountType: couponType,
+        value: Number(couponValue),
+        appliesTo: couponScope,
+        maxRedemptions: Math.max(1, Math.round(Number(couponMaxUses) || 100)),
+        expiresAtMs: couponExpiresDate ? new Date(`${couponExpiresDate}T23:59:59Z`).getTime() : null,
+        active: true,
+        showOnSite: couponShowOnSite,
+      });
+      setCouponCode('');
+      setCouponDesc('');
+      setCouponExpiresDate('');
+      setCouponShowOnSite(true);
+      await loadAll();
+      showToast(`Coupon ${cleaned} created and live.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save coupon.');
+    } finally {
+      setSavingCoupon(false);
+    }
+  };
+
+  const handleToggleCoupon = async (coupon: Coupon) => {
+    try {
+      await saveOperatorCouponApi({
+        id: coupon.id,
+        code: coupon.code,
+        description: coupon.description,
+        discountType: coupon.discountType,
+        value: coupon.value,
+        appliesTo: coupon.appliesTo,
+        maxRedemptions: coupon.maxRedemptions,
+        expiresAtMs: coupon.expiresAtMs ?? null,
+        active: !coupon.active,
+        showOnSite: coupon.showOnSite !== false,
+      });
+      await loadAll();
+      showToast(`${coupon.code} ${coupon.active ? 'paused' : 'reactivated'}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update coupon.');
+    }
+  };
+
+  const handleToggleCouponShowcase = async (coupon: Coupon) => {
+    try {
+      const nextShow = coupon.showOnSite === false;
+      await saveOperatorCouponApi({
+        id: coupon.id,
+        code: coupon.code,
+        description: coupon.description,
+        discountType: coupon.discountType,
+        value: coupon.value,
+        appliesTo: coupon.appliesTo,
+        maxRedemptions: coupon.maxRedemptions,
+        expiresAtMs: coupon.expiresAtMs ?? null,
+        active: coupon.active,
+        showOnSite: nextShow,
+      });
+      await loadAll();
+      showToast(
+        nextShow
+          ? `${coupon.code} is now announced on the website & pricing page.`
+          : `${coupon.code} hidden from public website banner (still redeemable by code).`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update website visibility.');
+    }
+  };
+
+  const handleDeleteCoupon = async (coupon: Coupon) => {
+    try {
+      await deleteOperatorCouponApi(coupon.id);
+      await loadAll();
+      showToast(`Coupon ${coupon.code} removed.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete coupon.');
+    }
+  };
+
+  const handleExtendOrgTrial = async (org: Organization, days: number) => {
+    try {
+      const res = await extendOrgTrialApi(org.id, days);
+      await loadAll();
+      showToast(res.message);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not extend trial.');
     }
   };
 
@@ -634,91 +814,102 @@ export function OperatorCrmHub() {
           </div>
         </div>
 
-        {/* Pictures Grid */}
-        <div>
-          <h3 className="text-sm font-bold text-[#0B1026] dark:text-white mb-3">
-            Website Pictures
-          </h3>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {SITE_IMAGE_FIELDS.map((field) => {
-              const currentUrl = siteDraft[field.key];
-              const isUploading = uploadingSiteKey === field.key;
-              return (
-                <div
-                  key={field.key}
-                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F7F8FC] dark:bg-[#0B1122] p-3.5 space-y-3 flex flex-col"
-                >
-                  <div className="relative h-36 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
-                    <img
-                      src={currentUrl || DEFAULT_SITE_CONTENT[field.key]}
-                      alt={field.label}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-bold text-[#0B1026] dark:text-white truncate">
-                      {field.label}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                      {field.description}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
-                      <Upload className="w-3.5 h-3.5 shrink-0" />
-                      {isUploading ? 'Uploading...' : 'Upload Photo'}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="sr-only"
-                        disabled={isUploading}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          void handleUploadSiteImage(field.key, file);
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSiteDraft((prev) => ({
-                          ...prev,
-                          [field.key]: DEFAULT_SITE_CONTENT[field.key],
-                        }))
-                      }
-                      className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Reset
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={currentUrl}
-                    onChange={(e) =>
-                      setSiteDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
-                    }
-                    placeholder="https://... or /images/..."
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-xs font-mono-num text-[#0B1026] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
-                  />
-                  <div className="flex flex-wrap gap-1">
-                    {BUILTIN_SITE_IMAGES.map((preset) => (
-                      <button
-                        key={preset.url}
-                        type="button"
-                        onClick={() =>
-                          setSiteDraft((prev) => ({ ...prev, [field.key]: preset.url }))
-                        }
-                        className="px-2 py-0.5 rounded-md bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#2563EB] cursor-pointer"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
+        {/* Pictures Grouped by Placement */}
+        <div className="space-y-6">
+          {(['Home Page', 'Simulator', 'Brand & Pages'] as const).map((groupName) => {
+            const fields = SITE_IMAGE_FIELDS.filter((f) => f.group === groupName);
+            if (fields.length === 0) return null;
+            return (
+              <div key={groupName} className="space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+                  <h3 className="text-sm font-bold text-[#0B1026] dark:text-white">{groupName}</h3>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {fields.length} {fields.length === 1 ? 'picture' : 'pictures'}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {fields.map((field) => {
+                    const currentUrl = siteDraft[field.key];
+                    const isUploading = uploadingSiteKey === field.key;
+                    return (
+                      <div
+                        key={field.key}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F7F8FC] dark:bg-[#0B1122] p-3.5 space-y-3 flex flex-col"
+                      >
+                        <div className="relative h-36 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+                          <img
+                            src={currentUrl || DEFAULT_SITE_CONTENT[field.key]}
+                            alt={field.label}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-bold text-[#0B1026] dark:text-white truncate">
+                            {field.label}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {field.description}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                            {isUploading ? 'Uploading...' : 'Upload Photo'}
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="sr-only"
+                              disabled={isUploading}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleUploadSiteImage(field.key, file);
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSiteDraft((prev) => ({
+                                ...prev,
+                                [field.key]: DEFAULT_SITE_CONTENT[field.key],
+                              }))
+                            }
+                            className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={currentUrl}
+                          onChange={(e) =>
+                            setSiteDraft((prev) => ({ ...prev, [field.key]: e.target.value }))
+                          }
+                          placeholder="https://... or /images/..."
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-xs font-mono-num text-[#0B1026] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                        />
+                        <div className="flex flex-wrap gap-1">
+                          {BUILTIN_SITE_IMAGES.map((preset) => (
+                            <button
+                              key={preset.url}
+                              type="button"
+                              onClick={() =>
+                                setSiteDraft((prev) => ({ ...prev, [field.key]: preset.url }))
+                              }
+                              className="px-2 py-0.5 rounded-md bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#2563EB] cursor-pointer"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </div>
 
         {/* Editable Text & Contact Info */}
@@ -1070,6 +1261,418 @@ export function OperatorCrmHub() {
         </div>
       </section>
 
+      {/* Launch Trial & Free WhatsApp Lifecycle Updates */}
+      <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="font-display text-xl font-bold text-[#0B1026] dark:text-white flex items-center gap-2">
+              <CalendarClock className="w-5 h-5 text-[#2563EB] dark:text-[#60A5FA]" />
+              Launch free trial &amp; WhatsApp lifecycle alerts
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
+              New organizations receive a free trial the moment they link their Till or Paybill. When the trial expires without payment, public payment links pause automatically until they pick a plan or apply a coupon. Lifecycle WhatsApp messages are sent free from your platform sender.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={savingTrialSettings}
+            onClick={() => void handleSaveTrialAndWhatsapp()}
+            className="px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
+          >
+            {savingTrialSettings ? 'Saving...' : 'Save Trial & Alerts'}
+          </button>
+        </div>
+
+        <div className="grid sm:grid-cols-3 gap-4">
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <div>
+              <p className="text-sm font-semibold text-[#0B1026] dark:text-white">Free launch trial</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Auto-start on Till/Paybill link</p>
+            </div>
+            <input
+              type="checkbox"
+              checked={trialEnabled}
+              onChange={(e) => setTrialEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[#2563EB]"
+            />
+          </label>
+          <div className="p-3.5 rounded-2xl bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-800">
+            <label className="block text-xs font-semibold text-[#0B1026] dark:text-slate-200 mb-1">
+              Trial length (days)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={90}
+              value={trialDays}
+              onChange={(e) => setTrialDays(Number(e.target.value))}
+              className={`${inputClass} font-mono-num`}
+            />
+          </div>
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-800 cursor-pointer">
+            <div>
+              <p className="text-sm font-semibold text-[#0B1026] dark:text-white">Free WhatsApp updates</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Signup, live, 48h, expiry, paid</p>
+            </div>
+            <input
+              type="checkbox"
+              checked={lifecycleWaEnabled}
+              onChange={(e) => setLifecycleWaEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[#0D9488]"
+            />
+          </label>
+        </div>
+
+        {/* Website Promo & Trial Announcement Bar Controls */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-[#0B1026] dark:text-white">
+                Website Trial &amp; Coupon Announcement Banner (Homepage + Pricing)
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Visitors immediately see your active free trial and featured coupon code with 1-click copy.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B1026] dark:text-white cursor-pointer">
+              <input
+                type="checkbox"
+                checked={promoBannerEnabled}
+                onChange={(e) => setPromoBannerEnabled(e.target.checked)}
+                className="w-4 h-4 accent-[#2563EB]"
+              />
+              Show announcement banner on website
+            </label>
+          </div>
+          <div className="grid md:grid-cols-12 gap-3">
+            <div className="md:col-span-6">
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                Announcement Headline
+              </label>
+              <input
+                type="text"
+                value={promoBannerText}
+                onChange={(e) => setPromoBannerText(e.target.value)}
+                placeholder="Launch Offer: 7-day free trial when you link your Till or Paybill..."
+                className={inputClass}
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                Featured Coupon Code
+              </label>
+              <input
+                type="text"
+                value={promoBannerCouponCode}
+                onChange={(e) => setPromoBannerCouponCode(e.target.value.toUpperCase())}
+                placeholder="LAUNCH20"
+                className={`${inputClass} font-mono-num uppercase`}
+              />
+            </div>
+            <div className="md:col-span-3">
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                CTA Button Label
+              </label>
+              <input
+                type="text"
+                value={promoBannerCta}
+                onChange={(e) => setPromoBannerCta(e.target.value)}
+                placeholder="Start 7-day trial"
+                className={inputClass}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-[#0B1026] dark:text-white flex items-center gap-1.5">
+              <MessageSquare className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF]" />
+              Editable WhatsApp message templates
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+              Variables: {'{orgName}'} {'{trialDays}'} {'{trialEnds}'} {'{publicUrl}'} {'{planName}'}
+            </p>
+          </div>
+          <div className="grid md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                1. Welcome on registration
+              </label>
+              <textarea
+                rows={2}
+                value={waWelcomeTpl}
+                onChange={(e) => setWaWelcomeTpl(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                2. Page live (trial started)
+              </label>
+              <textarea
+                rows={2}
+                value={waTrialLiveTpl}
+                onChange={(e) => setWaTrialLiveTpl(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                3. 48-hour expiry reminder
+              </label>
+              <textarea
+                rows={2}
+                value={waTrialReminderTpl}
+                onChange={(e) => setWaTrialReminderTpl(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                4. Trial expired (links paused)
+              </label>
+              <textarea
+                rows={2}
+                value={waTrialExpiredTpl}
+                onChange={(e) => setWaTrialExpiredTpl(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                5. Plan activated confirmation
+              </label>
+              <textarea
+                rows={2}
+                value={waPlanActivatedTpl}
+                onChange={(e) => setWaPlanActivatedTpl(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Coupons & Promo Codes */}
+      <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-5">
+        <div>
+          <h2 className="font-display text-xl font-bold text-[#0B1026] dark:text-white flex items-center gap-2">
+            <Tag className="w-5 h-5 text-[#0D9488] dark:text-[#2DD4BF]" />
+            Coupons &amp; launch promo codes
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Create percent discounts (up to 100% free), fixed KES discounts, or bonus trial days that organizers redeem during plan activation.
+          </p>
+        </div>
+
+        <form onSubmit={handleCreateCoupon} className="grid sm:grid-cols-2 lg:grid-cols-6 gap-3 p-4 rounded-2xl bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-800">
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              Code
+            </label>
+            <input
+              type="text"
+              required
+              value={couponCode}
+              onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+              placeholder="LAUNCH20"
+              className={`${inputClass} font-mono-num uppercase`}
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              Type
+            </label>
+            <select
+              value={couponType}
+              onChange={(e) => setCouponType(e.target.value as CouponDiscountType)}
+              className={inputClass}
+            >
+              <option value="percent">% Off (100 = free)</option>
+              <option value="fixed_kes">Fixed KES off</option>
+              <option value="trial_days">Extra trial days</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              {couponType === 'percent' ? 'Percent (%)' : couponType === 'fixed_kes' ? 'Amount (KES)' : 'Days'}
+            </label>
+            <input
+              type="number"
+              required
+              min={1}
+              max={couponType === 'percent' ? 100 : couponType === 'trial_days' ? 90 : 100000}
+              value={couponValue}
+              onChange={(e) => setCouponValue(Number(e.target.value))}
+              className={`${inputClass} font-mono-num`}
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              Applies to
+            </label>
+            <select
+              value={couponScope}
+              onChange={(e) => setCouponScope(e.target.value as CouponScope)}
+              className={inputClass}
+            >
+              <option value="all">All packages</option>
+              <option value="event_800">Event Pass</option>
+              <option value="monthly_1200">Organization / mo</option>
+              <option value="business_2500">Business Pro / mo</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              Max uses
+            </label>
+            <input
+              type="number"
+              min={1}
+              value={couponMaxUses}
+              onChange={(e) => setCouponMaxUses(Number(e.target.value))}
+              className={`${inputClass} font-mono-num`}
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+              Expires (optional)
+            </label>
+            <input
+              type="date"
+              value={couponExpiresDate}
+              onChange={(e) => setCouponExpiresDate(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div className="sm:col-span-2 lg:col-span-3">
+            <input
+              type="text"
+              value={couponDesc}
+              onChange={(e) => setCouponDesc(e.target.value)}
+              placeholder="Short note (e.g. Early Nairobi event organizers)"
+              className={inputClass}
+            />
+          </div>
+          <label className="sm:col-span-2 lg:col-span-2 flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-xs font-semibold text-[#0B1026] dark:text-white cursor-pointer">
+            <input
+              type="checkbox"
+              checked={couponShowOnSite}
+              onChange={(e) => setCouponShowOnSite(e.target.checked)}
+              className="w-4 h-4 accent-[#0D9488]"
+            />
+            Announce on website
+          </label>
+          <div className="sm:col-span-2 lg:col-span-1 flex justify-end">
+            <button
+              type="submit"
+              disabled={savingCoupon}
+              className="w-full px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+            >
+              {savingCoupon ? 'Creating...' : 'Create'}
+            </button>
+          </div>
+        </form>
+
+        <div className="overflow-x-auto">
+          {coupons.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-2">No coupons created yet.</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs text-slate-500 dark:text-slate-400">
+                  <th className="py-2 pr-4 font-semibold">Code</th>
+                  <th className="py-2 px-4 font-semibold">Benefit</th>
+                  <th className="py-2 px-4 font-semibold">Scope</th>
+                  <th className="py-2 px-4 font-semibold text-right">Uses</th>
+                  <th className="py-2 px-4 font-semibold">Website Banner</th>
+                  <th className="py-2 px-4 font-semibold">Status</th>
+                  <th className="py-2 pl-4 font-semibold text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {coupons.map((c) => {
+                  const benefit =
+                    c.discountType === 'percent'
+                      ? c.value >= 100
+                        ? '100% free'
+                        : `${c.value}% off`
+                      : c.discountType === 'fixed_kes'
+                      ? `${formatKes(c.value)} off`
+                      : `+${c.value} trial days`;
+                  const expired = Boolean(c.expiresAtMs && c.expiresAtMs < Date.now());
+                  const shownOnSite = c.showOnSite !== false;
+                  return (
+                    <tr key={c.id} className="border-b border-slate-100 dark:border-slate-800/70">
+                      <td className="py-2.5 pr-4">
+                        <span className="font-mono-num font-bold text-[#0B1026] dark:text-white">{c.code}</span>
+                        <span className="block text-xs text-slate-500 dark:text-slate-400">{c.description}</span>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono-num font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+                        {benefit}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-600 dark:text-slate-300">
+                        {c.appliesTo === 'all'
+                          ? 'All plans'
+                          : c.appliesTo === 'event_800'
+                          ? 'Event Pass'
+                          : c.appliesTo === 'business_2500'
+                          ? 'Business Pro'
+                          : 'Organization'}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono-num text-right text-xs text-slate-600 dark:text-slate-300">
+                        {c.redemptionCount} / {c.maxRedemptions}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleCouponShowcase(c)}
+                          className={`px-2 py-1 rounded-lg font-semibold cursor-pointer ${
+                            shownOnSite
+                              ? 'bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA]'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {shownOnSite ? 'Public on site' : 'Private code'}
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-4 text-xs font-semibold">
+                        <span
+                          className={
+                            !c.active || expired
+                              ? 'text-slate-500 dark:text-slate-400'
+                              : 'text-[#0D9488] dark:text-[#2DD4BF]'
+                          }
+                        >
+                          {expired ? 'Expired' : c.active ? 'Active' : 'Paused'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pl-4 text-right space-x-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleCoupon(c)}
+                          className="text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                        >
+                          {c.active ? 'Pause' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCoupon(c)}
+                          className="text-xs font-semibold text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
       {/* Tenant Organizations */}
       <section className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-6">
         <h2 className="font-display text-xl font-bold text-[#0B1026] dark:text-white mb-4">
@@ -1087,7 +1690,11 @@ export function OperatorCrmHub() {
               </tr>
             </thead>
             <tbody>
-              {orgs.map((o) => (
+              {orgs.map((o) => {
+                const trialEnds = o.trialEndsAtMs ?? 0;
+                const trialDaysLeft = trialEnds > Date.now() ? Math.ceil((trialEnds - Date.now()) / (24 * 60 * 60 * 1000)) : 0;
+                const isTrialExpired = o.planStatus === 'trial' && trialEnds > 0 && trialEnds <= Date.now();
+                return (
                 <tr key={o.id} className="border-b border-slate-100 dark:border-slate-800/70">
                   <td className="py-3 pr-4 font-semibold text-[#0B1026] dark:text-white">
                     {o.name}
@@ -1096,19 +1703,43 @@ export function OperatorCrmHub() {
                     </span>
                   </td>
                   <td className="py-3 px-4 font-mono-num text-xs text-slate-600 dark:text-slate-300">
-                    {o.destination.type.toUpperCase()} {o.destination.shortCode} · CH #{o.destination.payheroChannelId || '—'}
+                    {o.destination.shortCode
+                      ? `${o.destination.type === 'paybill' ? 'Paybill' : 'Till'} ${o.destination.shortCode}`
+                      : 'Not linked yet'}
                   </td>
                   <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
-                    {o.planType === 'business_2500'
-                      ? 'KES 2,900/mo'
-                      : o.planType === 'monthly_1200'
-                      ? 'KES 1,200/mo'
-                      : 'KES 800/event'}
+                    <span className="block font-semibold text-[#0B1026] dark:text-white">
+                      {o.planStatus === 'active'
+                        ? o.planType === 'business_2500'
+                          ? 'Business Pro'
+                          : o.planType === 'monthly_1200'
+                          ? 'Organization'
+                          : 'Event Pass'
+                        : o.planStatus === 'trial'
+                        ? trialDaysLeft > 0
+                          ? `Trial (${trialDaysLeft}d left)`
+                          : isTrialExpired
+                          ? 'Trial expired'
+                          : 'Pending setup'
+                        : 'Paused'}
+                    </span>
+                    {o.appliedCouponCode && (
+                      <span className="block font-mono-num text-[11px] text-[#0D9488] dark:text-[#2DD4BF]">
+                        Coupon: {o.appliedCouponCode}
+                      </span>
+                    )}
                   </td>
                   <td className="py-3 px-4 font-mono-num text-right font-bold text-[#0D9488] dark:text-[#2DD4BF]">
                     {formatKes(o.walletBalanceKes, true)}
                   </td>
                   <td className="py-3 pl-4 text-right space-x-3 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => void handleExtendOrgTrial(o, 7)}
+                      className="text-xs font-bold text-[#0B1026] dark:text-slate-200 hover:underline cursor-pointer"
+                    >
+                      +7d Trial
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {
@@ -1141,7 +1772,8 @@ export function OperatorCrmHub() {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1246,7 +1878,6 @@ export function OperatorCrmHub() {
             >
               <option value="till">Buy Goods Till</option>
               <option value="paybill">Paybill</option>
-              <option value="bank">Bank Account</option>
             </select>
           </div>
           <div>
@@ -1263,7 +1894,7 @@ export function OperatorCrmHub() {
           </div>
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-              Account Ref (if Paybill/Bank)
+              Account Ref (if Paybill)
             </label>
             <input
               type="text"

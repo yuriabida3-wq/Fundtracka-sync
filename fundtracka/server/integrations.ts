@@ -771,6 +771,63 @@ export async function dispatchWhatsAppReceipt(params: {
   }
 }
 
+export async function dispatchPlatformWhatsApp(params: {
+  recipientPhone: string;
+  messageText: string;
+  idempotencyKey: string;
+}): Promise<{ ok: boolean; status: 'sent' | 'sandbox' | 'failed'; detail: string }> {
+  const cfg = getIntegrationConfig();
+  const cleanText = String(params.messageText || '').trim().slice(0, 4096);
+  const cleanPhone = String(params.recipientPhone || '').trim();
+  if (!cleanPhone || !cleanText) {
+    return { ok: false, status: 'failed', detail: 'Missing phone or message text.' };
+  }
+  try {
+    if (cfg.whatsappMode === 'nagato') {
+      const res = await fetch(`${cfg.nagatoBaseUrl}/api/v1/gateway/whatsapp/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Nagato-App-Key': cfg.nagatoAppKey,
+        },
+        body: JSON.stringify({
+          to: cleanPhone,
+          text: cleanText,
+          urgent: true,
+          idempotency_key: params.idempotencyKey.slice(0, 120),
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: 'failed',
+          detail: String(data.error || `Nagato WhatsApp HTTP ${res.status}`),
+        };
+      }
+      return {
+        ok: true,
+        status: 'sent',
+        detail: data.suppressed
+          ? 'Skipped (recipient opted out).'
+          : 'Queued via Nagato WhatsApp.',
+      };
+    }
+    return {
+      ok: true,
+      status: 'sandbox',
+      detail: 'Logged locally (configure Nagato env keys for live WhatsApp delivery).',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'failed',
+      detail: err instanceof Error ? err.message : 'WhatsApp delivery error',
+    };
+  }
+}
+
 export async function syncTransactionToNagato(org: Organization, tx: Transaction): Promise<void> {
   const cfg = getIntegrationConfig();
   if (!cfg.nagatoConfigured || tx.status !== 'paid') return;

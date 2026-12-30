@@ -82,17 +82,21 @@ test('Every public page renders real HTML with exactly one H1, unique title, des
 
 test('Guide pages include direct answer, steps, FAQs, tool & /start links, and AEO JSON-LD', () => {
   const pricing = buildSeoPage({ pathname: '/pricing', query: {}, baseUrl: 'https://fundtracka.store', settings });
-  assert.match(pricing.bodyHtml, /Free to sign up\. Paid plans start at KES 800\./);
+  assert.match(pricing.bodyHtml, /7-day free trial/);
 
   const home = buildSeoPage({ pathname: '/', query: {}, baseUrl: 'https://fundtracka.store', settings });
-  assert.match(home.bodyHtml, /Sign Up Free/);
-  assert.match(home.bodyHtml, /Free to sign up\. Paid plans start at KES 800\./);
+  assert.match(home.bodyHtml, /7-Day Free Trial/);
+  assert.match(home.bodyHtml, /event tickets/i);
 
-  for (const pathname of ['/guides/church-fundraising-mpesa-qr', '/guides/track-rent-paid-by-mpesa']) {
+  for (const pathname of [
+    '/guides/sell-event-tickets-mpesa-qr-kenya',
+    '/guides/mpesa-payment-link-kenya',
+    '/guides/church-fundraising-mpesa-qr',
+    '/guides/track-rent-paid-by-mpesa',
+  ]) {
     const page = buildSeoPage({ pathname, query: {}, baseUrl: 'https://fundtracka.store', settings });
     assert.match(page.bodyHtml, /Short Answer/);
     assert.match(page.bodyHtml, /Common Questions/);
-    assert.match(page.bodyHtml, /Free to sign up\. Paid plans start at KES 800\./);
     assert.match(page.bodyHtml, /href="\/tools\/mpesa-qr-poster"/);
     assert.match(page.bodyHtml, /href="\/start"/);
     assert.ok(page.jsonLd);
@@ -156,4 +160,72 @@ test('/pay route escapes untrusted query params and strips non-digits from code'
   assert.match(page.bodyHtml, /&lt;script&gt;/);
   assert.match(page.bodyHtml, /not an official Safaricom service/i);
   assert.match(page.bodyHtml, /Powered by/);
+});
+
+test('Public org SSR hides collected money totals by default and renders live ticket capacity & Event JSON-LD', () => {
+  const campaigns = [
+    {
+      id: 'cmp_evt',
+      orgId: sampleOrg.id,
+      slug: 'vip-summit-pass',
+      title: 'VIP Summit Pass',
+      categoryLabel: 'Event Ticket',
+      summary: 'Full access pass',
+      description: 'VIP access with QR check-in.',
+      itemType: 'ticket' as const,
+      unitAmountKes: 1500,
+      pricingMode: 'fixed' as const,
+      suggestedAmountsKes: [1500],
+      ticketCapacity: 200,
+      ticketsSold: 190,
+      ticketsRemaining: 10,
+      eventDateIso: '2026-11-15',
+      eventVenue: 'Sarit Expo, Nairobi',
+      goalAmountKes: 300000,
+      raisedAmountKes: 285000,
+      contributorCount: 190,
+      imageUrl: '/images/event-gathering.jpg',
+      featured: true,
+      published: true,
+      createdAtMs: 0,
+    },
+  ];
+  const page = buildSeoPage({
+    pathname: '/c/karibu-shop',
+    query: {},
+    baseUrl: 'https://fundtracka.store',
+    settings,
+    org: { ...sampleOrg, showPublicTotals: false },
+    orgCampaigns: campaigns,
+  });
+  assert.match(page.bodyHtml, /10 of 200 tickets remaining/);
+  assert.equal(page.bodyHtml.includes('285,000'), false);
+  assert.equal(page.bodyHtml.includes('300,000'), false);
+  const graph = (page.jsonLd as { '@graph': Array<Record<string, unknown>> })['@graph'];
+  assert.equal(graph[0]['@type'], 'Event');
+  assert.equal(graph[0].maximumAttendeeCapacity, 200);
+  assert.equal(graph[0].remainingAttendeeCapacity, 10);
+  assert.equal((graph[0].offers as { availability: string }).availability, 'https://schema.org/LimitedAvailability');
+
+  const soldOutPage = buildSeoPage({
+    pathname: '/c/karibu-shop',
+    query: {},
+    baseUrl: 'https://fundtracka.store',
+    settings,
+    org: sampleOrg,
+    orgCampaigns: [{ ...campaigns[0], ticketsSold: 200, ticketsRemaining: 0 }],
+  });
+  assert.match(soldOutPage.bodyHtml, /Sold out/);
+  const soldOutGraph = (soldOutPage.jsonLd as { '@graph': Array<Record<string, unknown>> })['@graph'];
+  assert.equal((soldOutGraph[0].offers as { availability: string }).availability, 'https://schema.org/SoldOut');
+});
+
+test('Home and pricing SSR responses embed FAQPage schema and contain no bank copy', () => {
+  for (const pathname of ['/', '/pricing', '/about', '/guides']) {
+    const page = buildSeoPage({ pathname, query: {}, baseUrl: 'https://fundtracka.store', settings });
+    assert.equal(/\bbank\b/i.test(page.bodyHtml), false, `Found bank wording on ${pathname}`);
+    if (pathname === '/' || pathname === '/pricing') {
+      assert.equal((page.jsonLd as { '@type': string })['@type'], 'FAQPage');
+    }
+  }
 });

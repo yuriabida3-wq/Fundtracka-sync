@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   autoRegisterPayHeroChannel,
+  dispatchPlatformWhatsApp,
   dispatchStkPush,
   dispatchWhatsAppReceipt,
   getIntegrationConfig,
@@ -20,6 +21,7 @@ import { buildOtpEmailTemplate } from './server/emailTemplates';
 import { buildSeoPage } from './server/seoPages';
 import { GUIDES } from './src/utils/guides';
 import {
+  activateOrgPlanFree,
   addExpense,
   addOrgMember,
   adjustOrgWallet,
@@ -35,7 +37,9 @@ import {
   createPendingTransaction,
   createPendingWalletTopupTransaction,
   deleteCampaign,
+  deleteCoupon,
   deleteExpense,
+  evaluateCoupon,
   finalizeTransactionPaid,
   findTransactionByReference,
   getAvailableTicketSeats,
@@ -45,21 +49,26 @@ import {
   getOperatorAuthStatus,
   getOrganizationById,
   getOrganizationBySlug,
+  getOrgLiveState,
   getOrgUserById,
   getPlatformSettings,
   getPublicPlatformSettings,
   getPublicTrackedTotalKes,
   getTicketsForTransaction,
   getTransactionById,
+  incrementCouponRedemption,
   initStore,
   isEmailRegistered,
+  isOrgLive,
   isSlugAvailable,
   issueCrmApiKey,
   listCampaigns,
+  listCoupons,
   listCrmApiKeys,
   listExpenses,
   listOrganizations,
   listOrgTeam,
+  listPublicCoupons,
   listPublicEvents,
   listTicketsForOrg,
   listTransactions,
@@ -67,7 +76,9 @@ import {
   listWhatsAppLogs,
   loginOperator,
   loginOrgUser,
+  logPlatformWhatsAppMessage,
   markTransactionFailed,
+  markTrialNoticeSent,
   recordWhatsAppCharge,
   registerOrganizationAndOwner,
   removeOrgMember,
@@ -78,12 +89,14 @@ import {
   scanEventTicket,
   serializePublicOrganization,
   shutdownStore,
+  startOrExtendOrgTrial,
   updateOrganization,
   updateOrgDestination,
   updateOrgMemberPermissions,
   updatePlatformBillingChannel,
   updatePlatformSettings,
   upsertCampaign,
+  upsertCoupon,
   verifyCrmApiKey,
   verifyEmailOtp,
   voidEventTicket,
@@ -313,14 +326,27 @@ function buildDynamicHtml(
     }
   }
   const org = slug ? getOrganizationBySlug(slug) : undefined;
-  const orgCampaigns = org ? listCampaigns(org.id, true) : [];
+  const orgCampaigns = org
+    ? listCampaigns(org.id, false).map((c) => {
+        const base = org.showPublicTotals ? c : { ...c, raisedAmountKes: 0, goalAmountKes: 0 };
+        if (c.itemType === 'ticket' && c.ticketCapacity) {
+          const seats = getAvailableTicketSeats(c.id);
+          return {
+            ...base,
+            ticketsRemaining: seats.remaining ?? Math.max(0, c.ticketCapacity - (c.ticketsSold || 0)),
+          };
+        }
+        return base;
+      })
+    : [];
   const publicOrgs = req.path === '/' ? listOrganizations() : [];
 
+  const settings = getPlatformSettings();
   const seo = buildSeoPage({
     pathname: req.path,
     query: (req.query || {}) as Record<string, unknown>,
     baseUrl: hostBase,
-    settings: getPlatformSettings(),
+    settings,
     org,
     orgCampaigns,
     publicOrgs,
@@ -330,6 +356,17 @@ function buildDynamicHtml(
   const safeDesc = escapeHtmlAttr(seo.description);
   const safeCanonical = escapeHtmlAttr(seo.canonical);
   const safeRobots = escapeHtmlAttr(seo.robots);
+  const orgShareImg =
+    org?.heroImageUrl && isSafeImageUrl(org.heroImageUrl)
+      ? org.heroImageUrl
+      : org?.logoUrl && isSafeImageUrl(org.logoUrl)
+      ? org.logoUrl
+      : '';
+  const rawOgImg = orgShareImg || settings.siteContent?.ogShareImageUrl || '/images/event-gathering.jpg';
+  const absoluteOgImg = rawOgImg.startsWith('http')
+    ? rawOgImg
+    : `${hostBase}${rawOgImg.startsWith('/') ? '' : '/'}${rawOgImg}`;
+  const safeOgImg = escapeHtmlAttr(absoluteOgImg);
 
   const html = templateHtml
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
@@ -358,12 +395,20 @@ function buildDynamicHtml(
       `<meta property="og:url" content="${safeCanonical}" />`
     )
     .replace(
+      /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta property="og:image" content="${safeOgImg}" />`
+    )
+    .replace(
       /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
       `<meta name="twitter:title" content="${safeTitle}" />`
     )
     .replace(
       /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
       `<meta name="twitter:description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:image" content="${safeOgImg}" />`
     )
     .replace(
       '</head>',
@@ -375,6 +420,81 @@ function buildDynamicHtml(
     .replace('<div id="root"></div>', () => `<div id="root">${seo.bodyHtml}</div>`);
 
   return { html, statusCode: seo.statusCode };
+}
+
+async function sendLifecycleWhatsApp(
+  kind: 'welcome' | 'trial_live' | 'trial_reminder' | 'trial_expired' | 'plan_activated',
+  org: ReturnType<typeof getOrganizationById>,
+  extra?: { ownerName?: string; planLabel?: string }
+): Promise<void> {
+  if (!org || !org.contactPhone?.trim()) return;
+  const settings = getPlatformSettings();
+  if (settings.lifecycleWhatsappEnabled === false) return;
+  const base = (process.env.APP_URL || 'https://fundtracka.store').replace(/\/+$/, '');
+  const link = `${base}/c/${org.slug}`;
+  const trialDays = String(settings.trialDays ?? 7);
+  const trialEnd = org.trialEndsAtMs
+    ? new Date(org.trialEndsAtMs).toLocaleDateString('en-KE', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    : `${trialDays} days`;
+  const templateMap: Record<typeof kind, string> = {
+    welcome:
+      settings.welcomeWhatsappTemplate ||
+      'Welcome to FundTracka, {name}! Your workspace "{org}" ({link}) is ready. Connect your M-Pesa Till or Paybill inside Setup to unlock your {trialDays}-day free trial.',
+    trial_live:
+      settings.trialLiveWhatsappTemplate ||
+      'Your FundTracka page "{org}" is now live! Share {link} so customers can click and pay via M-Pesa. Your {trialDays}-day free trial runs until {trialEnd}.',
+    trial_reminder:
+      settings.trialReminderWhatsappTemplate ||
+      'Heads up {name}: your FundTracka free trial for "{org}" ends on {trialEnd}. Pick a plan inside your dashboard so {link} stays live without interruption.',
+    trial_expired:
+      settings.trialExpiredWhatsappTemplate ||
+      'Your FundTracka free trial for "{org}" has ended and {link} is temporarily paused. Sign in to choose a plan (or apply a coupon) to resume payments right away.',
+    plan_activated:
+      settings.planActivatedWhatsappTemplate ||
+      'Thank you {name}! Your {plan} for "{org}" is active. Your payment link {link} is live and ready for M-Pesa payments.',
+  };
+  const ownerName = extra?.ownerName || org.name;
+  const messageText = templateMap[kind]
+    .replaceAll('{name}', ownerName)
+    .replaceAll('{org}', org.name)
+    .replaceAll('{link}', link)
+    .replaceAll('{trialDays}', trialDays)
+    .replaceAll('{trialEnd}', trialEnd)
+    .replaceAll('{plan}', extra?.planLabel || 'FundTracka Plan');
+
+  const res = await dispatchPlatformWhatsApp({
+    recipientPhone: org.contactPhone,
+    messageText,
+    idempotencyKey: `ft-life-${kind}-${org.id}-${org.trialEndsAtMs || 0}`,
+  });
+  logPlatformWhatsAppMessage({
+    orgId: org.id,
+    orgName: org.name,
+    recipientPhone: org.contactPhone,
+    eventTag: `lifecycle:${kind}`,
+    messagePreview: messageText,
+    status: res.status,
+  });
+}
+
+async function sweepTrialNotifications(): Promise<void> {
+  const now = Date.now();
+  const twoDaysMs = 48 * 60 * 60 * 1000;
+  for (const org of listOrganizations()) {
+    if (org.planStatus !== 'trial' || !org.trialEndsAtMs) continue;
+    const msLeft = org.trialEndsAtMs - now;
+    if (msLeft <= 0 && !org.trialExpiredNotifiedAtMs) {
+      markTrialNoticeSent(org.id, 'expired');
+      await sendLifecycleWhatsApp('trial_expired', org).catch(() => undefined);
+    } else if (msLeft > 0 && msLeft <= twoDaysMs && !org.trialReminderSentAtMs) {
+      markTrialNoticeSent(org.id, 'reminder');
+      await sendLifecycleWhatsApp('trial_reminder', org).catch(() => undefined);
+    }
+  }
 }
 
 async function startServer() {
@@ -494,9 +614,7 @@ async function startServer() {
           `  <url><loc>${escapeHtmlAttr(`${base}${p.path}`)}</loc><changefreq>${p.changefreq}</changefreq><priority>${p.priority}</priority></url>`
       )
       .join('\n');
-    const liveOrgs = listOrganizations().filter(
-      (o) => o.planStatus === 'active' && Boolean(o.destination.shortCode.trim())
-    );
+    const liveOrgs = listOrganizations().filter((o) => isOrgLive(o));
     const orgUrls = liveOrgs
       .map(
         (org) =>
@@ -511,7 +629,7 @@ async function startServer() {
     const base = (process.env.APP_URL || 'https://fundtracka.store').replace(/\/+$/, '');
     const s = getPublicPlatformSettings();
     const orgs = listOrganizations()
-      .filter((o) => o.planStatus === 'active' && Boolean(o.destination.shortCode.trim()))
+      .filter((o) => isOrgLive(o))
       .slice(0, 12)
       .map((o) => `- [${o.name}](${base}/c/${encodeURIComponent(o.slug)}): ${o.tagline} (${o.location})`)
       .join('\n');
@@ -521,15 +639,16 @@ async function startServer() {
         [
           `# FundTracka (${base})`,
           '',
-          `> Zero-custody M-Pesa payment links, printable QR code posters, live goal & expense tracking, and custom team accountability for businesses, churches, landlords, and events in Kenya.`,
+          `> Click-and-pay M-Pesa payment links and event ticketing with QR door check-in for Kenya. Payments settle directly to your own Buy Goods Till or Paybill. Free 7-day launch trial.`,
           '',
           '## Key Facts',
-          '- **Direct Settlement**: Payments go directly into each organization’s own M-Pesa Buy Goods Till, Paybill, or Bank account.',
+          '- **Direct Settlement**: Payments go directly into each organization’s own M-Pesa Buy Goods Till or Paybill.',
           '- **Teams & Governance**: Unlimited team accounts with granular leader-controlled permissions, including Read-Only mode for treasurers/auditors.',
           '- **Expenses & Reports**: Track raised income vs. expenses and export full CSV / print-ready accountability reports.',
-          `- **Plans**: Event Pass KES ${s.eventPlanKes}/event, Organization KES ${s.monthlyPlanKes}/mo, Business Pro KES ${s.businessPlanKes}/mo (Annual billing saves 20%).`,
-          `- **Event Ticketing & Door Scanner**: Included inside packages with zero per-ticket percentage cut (Free RSVP passes KES 0), KES 0 withdrawal fees, instant direct M-Pesa settlement, and built-in single-use QR gate scanner.`,
-          `- **Service Wallet & WhatsApp**: Prepaid service wallet (minimum top-up KES 200) covers tiered M-Pesa processing fees and optional WhatsApp receipts at KES ${s.whatsappUnitFeeKes.toFixed(2)}/msg (toggleable on/off).`,
+          `- **Plans**: Event Pass KES ${s.eventPlanKes}/event, Organization KES ${s.monthlyPlanKes}/mo, Business Pro KES ${s.businessPlanKes}/mo (Annual billing saves 20%). 7-day free launch trial on new Till/Paybill setups + promo coupons at checkout.`,
+          `- **Event Ticketing & Door Scanner**: Included inside packages with zero per-ticket percentage cut (Free RSVP passes KES 0), KES 0 withdrawal fees, live remaining ticket counts, instant direct M-Pesa settlement, and built-in single-use QR gate scanner.`,
+          `- **Customizable & Private Links**: Choose custom colors, cover banners, and layout themes. Collected money totals stay private in owner analytics unless explicitly opted in.`,
+          `- **Service Wallet & WhatsApp**: Prepaid service wallet starts at KES 0.00 (minimum top-up KES 200) for transaction fees and optional customer WhatsApp receipts at KES ${s.whatsappUnitFeeKes.toFixed(2)}/msg; account/trial alerts are free.`,
           '',
           '## Guides & Tools',
           `- [Free M-Pesa QR Poster Generator](${base}/tools/mpesa-qr-poster): Printable poster opening a mobile payment guide (not an official Safaricom QR).`,
@@ -551,20 +670,22 @@ async function startServer() {
         `# FundTracka Complete Reference (${base})`,
         '',
         '## What FundTracka Does',
-        'FundTracka turns any Kenyan Till, Paybill, or Bank account into a shareable QR payment portal with instant M-Pesa STK checkout, branded digital receipts, single-use QR event tickets + live Door Cam Scanner, landlord unit rosters, optional WhatsApp confirmations, live goal progress bars, expense logging, and multi-user access permissions.',
+        'FundTracka turns any Kenyan M-Pesa Buy Goods Till or Paybill into a customizable click-and-pay link and QR payment portal with instant M-Pesa STK checkout, branded digital receipts, single-use QR event tickets + live Door Cam Scanner, live remaining ticket counts, custom link themes & cover banners, landlord unit rosters, optional WhatsApp confirmations, expense logging, and multi-user access permissions. Payment links keep collected money totals private in dashboard analytics by default.',
         '',
-        '## Pricing & Monetization',
-        `- Event Pass: KES ${s.eventPlanKes} per event (includes public event listing, single-use QR tickets & Door Cam Scanner — zero extra per-ticket percentage cut)`,
+        '## Pricing & Launch Trial',
+        `- Free ${s.trialDays ?? 7}-day launch trial once you link your Till or Paybill (promo coupons supported at checkout).`,
+        `- Event Pass: KES ${s.eventPlanKes} per event (includes public event listing, single-use QR tickets, live remaining pass counts & Door Cam Scanner — zero extra per-ticket percentage cut)`,
         `- Organization: KES ${s.monthlyPlanKes}/month (20% discount annually)`,
         `- Business Pro: KES ${s.businessPlanKes}/month (20% discount annually)`,
-        `- Prepaid Service Wallet: Minimum top-up KES 200; tiered per-transaction service fees (Free RSVP passes KES 0)`,
-        `- Optional WhatsApp Receipts: KES ${s.whatsappUnitFeeKes.toFixed(2)} per delivered message (can be paused anytime in Overview, Wallet, or Settings)`,
+        `- Prepaid Service Wallet: Minimum top-up KES 200 (starts at KES 0.00); tiered per-transaction service fees (Free RSVP passes KES 0)`,
+        `- Optional WhatsApp Receipts: KES ${s.whatsappUnitFeeKes.toFixed(2)} per delivered message (can be paused anytime in Overview, Wallet, or Settings); account & trial alerts are free.`,
         '',
-        '## Security',
+        '## Security & Privacy',
         '- Registration requires 6-digit Email OTP verification.',
         '- Event QR tickets are cryptographically randomized and strictly single-use at gate scan.',
         '- Passwords hashed server-side with scrypt; API keys hashed with SHA-256.',
-        '- Public responses never expose internal wholesale costs.',
+        '- Collected money totals stay private in dashboard analytics by default unless an organizer opts in.',
+        '- Public responses never expose internal wholesale costs or private analytics.',
         '',
         '## Active Public Organizations',
         orgs,
@@ -592,7 +713,10 @@ async function startServer() {
   );
 
   api.get('/pricing', (_req, res) => {
-    res.json({ settings: getPublicPlatformSettings() });
+    res.json({
+      settings: getPublicPlatformSettings(),
+      publicCoupons: listPublicCoupons(),
+    });
   });
 
   api.get('/pricing/calculate', (req, res) => {
@@ -621,6 +745,7 @@ async function startServer() {
     res.json({
       totalTrackedKes: getPublicTrackedTotalKes(),
       settings: getPublicPlatformSettings(),
+      publicCoupons: listPublicCoupons(),
     });
   });
 
@@ -630,11 +755,21 @@ async function startServer() {
     );
     const showcase = orgs.slice(0, 6).map((org) => {
       const campaigns = listCampaigns(org.id, false);
-      const totalRaisedKes = campaigns.reduce((sum, c) => sum + c.raisedAmountKes, 0);
+      const showTotals = Boolean(org.showPublicTotals);
+      const totalRaisedKes = showTotals ? campaigns.reduce((sum, c) => sum + c.raisedAmountKes, 0) : 0;
       const totalContributors = campaigns.reduce((sum, c) => sum + c.contributorCount, 0);
+      const rawFeatured = campaigns.find((c) => c.featured) || campaigns[0] || null;
+      const featuredCampaign = rawFeatured
+        ? {
+            ...(showTotals ? rawFeatured : { ...rawFeatured, raisedAmountKes: 0, goalAmountKes: 0 }),
+            ...(rawFeatured.itemType === 'ticket' && rawFeatured.ticketCapacity
+              ? { ticketsRemaining: getAvailableTicketSeats(rawFeatured.id).remaining }
+              : {}),
+          }
+        : null;
       return {
         org: serializePublicOrganization(org),
-        featuredCampaign: campaigns.find((c) => c.featured) || campaigns[0] || null,
+        featuredCampaign,
         totalRaisedKes,
         totalContributors,
         campaignCount: campaigns.length,
@@ -644,6 +779,7 @@ async function startServer() {
       showcase,
       totalTrackedKes: getPublicTrackedTotalKes(),
       settings: getPublicPlatformSettings(),
+      publicCoupons: listPublicCoupons(),
     });
   });
 
@@ -658,26 +794,50 @@ async function startServer() {
       (t) => t.status === 'paid' && (!t.kind || t.kind === 'campaign_payment')
     );
     const orgExpenses = listExpenses(org.id);
+    const showTotals = Boolean(org.showPublicTotals);
     const totalRaisedKes = campaigns.reduce((s, c) => s + c.raisedAmountKes, 0);
     const totalExpensesKes = orgExpenses.reduce((s, e) => s + e.amountKes, 0);
+    const totalTicketsSold = campaigns
+      .filter((c) => c.itemType === 'ticket')
+      .reduce((s, c) => s + (c.ticketsSold ?? c.contributorCount), 0);
+    const campaignsWithSeats = campaigns.map((c) => {
+      const base = showTotals ? c : { ...c, raisedAmountKes: 0, goalAmountKes: 0 };
+      if (c.itemType === 'ticket' && c.ticketCapacity) {
+        const seats = getAvailableTicketSeats(c.id);
+        return {
+          ...base,
+          ticketsRemaining: seats.remaining ?? Math.max(0, c.ticketCapacity - (c.ticketsSold || 0)),
+        };
+      }
+      return base;
+    });
+
     res.json({
       organization: serializePublicOrganization(org),
-      campaigns,
-      recentContributors: paidTxs.slice(0, 12).map((t) => ({
-        id: t.id,
-        payerName: t.payerName,
-        campaignTitle: t.campaignTitle,
-        amountKes: t.grossAmountKes,
-        verifiedAtMs: t.verifiedAtMs || t.createdAtMs,
-        unitRef: t.unitRef,
-      })),
-      stats: {
-        totalRaisedKes,
-        totalExpensesKes,
-        netBalanceKes: totalRaisedKes - totalExpensesKes,
-        totalTransactions: paidTxs.length,
-        totalContributors: campaigns.reduce((s, c) => s + c.contributorCount, 0),
-      },
+      campaigns: campaignsWithSeats,
+      recentContributors: showTotals
+        ? paidTxs.slice(0, 12).map((t) => ({
+            id: t.id,
+            payerName: t.payerName,
+            campaignTitle: t.campaignTitle,
+            amountKes: t.grossAmountKes,
+            verifiedAtMs: t.verifiedAtMs || t.createdAtMs,
+            unitRef: t.unitRef,
+          }))
+        : [],
+      stats: showTotals
+        ? {
+            totalRaisedKes,
+            totalExpensesKes,
+            netBalanceKes: totalRaisedKes - totalExpensesKes,
+            totalTransactions: paidTxs.length,
+            totalContributors: campaigns.reduce((s, c) => s + c.contributorCount, 0),
+            totalTicketsSold,
+          }
+        : {
+            totalContributors: campaigns.reduce((s, c) => s + c.contributorCount, 0),
+            totalTicketsSold,
+          },
     });
   });
 
@@ -691,11 +851,13 @@ async function startServer() {
         res.status(404).json({ error: 'Organization not found.' });
         return;
       }
-      if (org.planStatus !== 'active' || !org.destination.shortCode.trim()) {
-        res.status(403).json({
-          error:
-            'This page is still in setup mode. The owner needs to connect their Till or Paybill and activate a plan before accepting live payments.',
-        });
+      const liveState = getOrgLiveState(org);
+      if (!liveState.isLive) {
+        const msg =
+          liveState.pausedReason === 'trial_expired'
+            ? 'This payment link is paused because the free trial ended. The organizer needs to choose a plan to resume M-Pesa payments.'
+            : 'This page is still in setup mode. The owner needs to connect their Till or Paybill using the Setup Wizard before accepting live payments.';
+        res.status(liveState.pausedReason === 'trial_expired' ? 402 : 403).json({ error: msg });
         return;
       }
       const campaign = getCampaignById(String(campaignId || ''));
@@ -757,13 +919,13 @@ async function startServer() {
         (org.destination.channelStatus !== 'registered' || !org.destination.payheroChannelId)
       ) {
         const reg = await autoRegisterPayHeroChannel(org, org.destination);
-        activeOrg =
-          updateOrgDestination(org.id, {
-            ...org.destination,
-            payheroChannelId: reg.channelId || org.destination.payheroChannelId,
-            channelStatus: reg.status,
-            registeredAtMs: Date.now(),
-          }) || org;
+        const updatedDest = updateOrgDestination(org.id, {
+          ...org.destination,
+          payheroChannelId: reg.channelId || org.destination.payheroChannelId,
+          channelStatus: reg.status,
+          registeredAtMs: Date.now(),
+        });
+        activeOrg = updatedDest?.org || org;
       }
 
       const tx = createPendingTransaction({
@@ -1167,12 +1329,18 @@ async function startServer() {
       let updatedOrg: typeof created.org | null = null;
       if (rawShortCode) {
         reg = await autoRegisterPayHeroChannel(created.org, created.org.destination);
-        updatedOrg = updateOrgDestination(created.org.id, {
+        const destRes = updateOrgDestination(created.org.id, {
           ...created.org.destination,
           payheroChannelId: reg.channelId,
           channelStatus: reg.status,
           registeredAtMs: Date.now(),
         });
+        updatedOrg = destRes?.org || null;
+        if (destRes?.trialJustStarted) {
+          void sendLifecycleWhatsApp('trial_live', destRes.org, { ownerName: created.user.name }).catch(() => undefined);
+        }
+      } else {
+        void sendLifecycleWhatsApp('welcome', created.org, { ownerName: created.user.name }).catch(() => undefined);
       }
 
       // Optionally create starter campaign only if explicitly supplied
@@ -1260,14 +1428,22 @@ async function startServer() {
 
   function requireActivePlan(orgId: string, res: express.Response): boolean {
     const org = getOrganizationById(orgId);
-    if (!org || org.planStatus !== 'active') {
-      res.status(403).json({
-        error: 'An active FundTracka plan is required to access this feature. Choose and pay for a plan in Setup (starting at KES 800) to unlock your workspace.',
-        code: 'PLAN_REQUIRED',
-      });
+    if (!org) {
+      res.status(404).json({ error: 'Organization not found.' });
       return false;
     }
-    return true;
+    const live = getOrgLiveState(org);
+    if (org.planStatus === 'active' || live.trialActive) {
+      return true;
+    }
+    res.status(403).json({
+      error:
+        live.pausedReason === 'trial_expired'
+          ? 'Your free trial has ended. Choose and pay for a plan (or apply a coupon) in Setup to unlock your workspace and resume your payment links.'
+          : 'Connect your M-Pesa Till or Paybill inside Setup to unlock your 7-day free trial, or choose a paid plan to go live.',
+      code: 'PLAN_REQUIRED',
+    });
+    return false;
   }
 
   /* ---------- Org Dashboard Routes ---------- */
@@ -1277,14 +1453,15 @@ async function startServer() {
       res.status(404).json({ error: 'Organization not found.' });
       return;
     }
-    const isPlanActive = org.planStatus === 'active';
+    const live = getOrgLiveState(org);
+    const hasAccess = org.planStatus === 'active' || live.trialActive;
     const campaigns = listCampaigns(org.id, true);
-    const tickets = isPlanActive ? listTicketsForOrg(org.id) : [];
-    const expenses = isPlanActive ? listExpenses(org.id) : [];
-    const transactions = isPlanActive ? listTransactions(org.id) : [];
-    const ledger = isPlanActive ? listWalletLedger(org.id) : [];
-    const whatsappLogs = isPlanActive ? listWhatsAppLogs(org.id) : [];
-    const team = isPlanActive ? listOrgTeam(org.id) : [];
+    const tickets = hasAccess ? listTicketsForOrg(org.id) : [];
+    const expenses = hasAccess ? listExpenses(org.id) : [];
+    const transactions = hasAccess ? listTransactions(org.id) : [];
+    const ledger = hasAccess ? listWalletLedger(org.id) : [];
+    const whatsappLogs = hasAccess ? listWhatsAppLogs(org.id) : [];
+    const team = hasAccess ? listOrgTeam(org.id) : [];
     res.json({
       organization: org,
       campaigns,
@@ -1316,6 +1493,14 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid organization category.' });
       return;
     }
+    if (typeof patch.logoUrl === 'string' && patch.logoUrl.trim() && !isSafeImageUrl(patch.logoUrl)) {
+      res.status(400).json({ error: 'Logo URL must use https:// or an uploaded image.' });
+      return;
+    }
+    if (typeof patch.heroImageUrl === 'string' && patch.heroImageUrl.trim() && !isSafeImageUrl(patch.heroImageUrl)) {
+      res.status(400).json({ error: 'Cover banner URL must use https://, /images/, or an uploaded image.' });
+      return;
+    }
     const allowedPatch: Record<string, unknown> = {};
     for (const key of [
       'name',
@@ -1325,9 +1510,12 @@ async function startServer() {
       'location',
       'brandColor',
       'logoUrl',
+      'heroImageUrl',
+      'linkStyle',
       'whatsappEnabled',
       'whatsappTemplate',
       'showPublicExpenses',
+      'showPublicTotals',
       'contactPhone',
       'contactEmail',
       'lowBalanceThresholdKes',
@@ -1353,27 +1541,37 @@ async function startServer() {
         return;
       }
       const b = req.body || {};
-      const destType = b.type === 'paybill' || b.type === 'bank' ? b.type : 'till';
+      const destType = b.type === 'paybill' ? 'paybill' : 'till';
       const destination = {
-        type: destType as 'till' | 'paybill' | 'bank',
-        providerName: String(b.providerName || 'Safaricom M-Pesa').trim(),
+        type: destType as 'till' | 'paybill',
+        providerName: String(
+          b.providerName ||
+            (destType === 'till' ? 'Safaricom M-Pesa Buy Goods' : 'Safaricom M-Pesa Paybill')
+        ).trim(),
         shortCode: String(b.shortCode || '').trim(),
-        accountNumber: b.accountNumber ? String(b.accountNumber).trim() : undefined,
+        accountNumber: destType === 'paybill' && b.accountNumber ? String(b.accountNumber).trim() : undefined,
         accountName: String(b.accountName || org.name).trim(),
         channelStatus: 'pending' as const,
       };
       if (!destination.shortCode) {
-        res.status(400).json({ error: 'Enter a valid Till, Paybill, or Bank number.' });
+        res.status(400).json({ error: 'Enter a valid M-Pesa Till or Paybill number.' });
         return;
       }
       const reg = await autoRegisterPayHeroChannel(org, destination);
-      const updated = updateOrgDestination(org.id, {
+      const destRes = updateOrgDestination(org.id, {
         ...destination,
         payheroChannelId: reg.channelId,
         channelStatus: reg.status,
         registeredAtMs: Date.now(),
       });
-      res.json({ organization: updated, channelRegistration: reg });
+      if (destRes?.trialJustStarted) {
+        void sendLifecycleWhatsApp('trial_live', destRes.org, { ownerName: user.name }).catch(() => undefined);
+      }
+      res.json({
+        organization: destRes?.org || org,
+        trialJustStarted: Boolean(destRes?.trialJustStarted),
+        channelRegistration: reg,
+      });
     })
   );
 
@@ -1740,11 +1938,52 @@ async function startServer() {
           : planType === 'business_2500'
           ? settings.businessPlanKes
           : settings.monthlyPlanKes;
-      const amountKes =
+      const originalAmountKes =
         billing === 'annual' ? Math.round(baseKes * 12 * 0.8) : Math.round(baseKes);
 
+      const rawCoupon = String(req.body?.couponCode || '').trim();
+      let amountKes = originalAmountKes;
+      let appliedCoupon: ReturnType<typeof evaluateCoupon> | null = null;
+      if (rawCoupon) {
+        appliedCoupon = evaluateCoupon(rawCoupon, planType, originalAmountKes);
+        if (!appliedCoupon.valid) {
+          res.status(400).json({ error: appliedCoupon.message });
+          return;
+        }
+        if (appliedCoupon.discountType === 'trial_days' && appliedCoupon.extraTrialDays) {
+          const updatedOrg = startOrExtendOrgTrial(org.id, appliedCoupon.extraTrialDays);
+          incrementCouponRedemption(appliedCoupon.code);
+          if (updatedOrg) {
+            void sendLifecycleWhatsApp('trial_live', updatedOrg, { ownerName: user.name }).catch(() => undefined);
+          }
+          res.json({
+            mode: 'coupon_trial',
+            organization: updatedOrg || org,
+            message: `Coupon ${appliedCoupon.code} applied! Added ${appliedCoupon.extraTrialDays} free trial days.`,
+          });
+          return;
+        }
+        amountKes = appliedCoupon.finalAmountKes;
+        if (amountKes === 0) {
+          const activated = activateOrgPlanFree(org.id, planType, appliedCoupon.code);
+          incrementCouponRedemption(appliedCoupon.code);
+          if (activated) {
+            void sendLifecycleWhatsApp('plan_activated', activated, {
+              ownerName: user.name,
+              planLabel: planType,
+            }).catch(() => undefined);
+          }
+          res.json({
+            mode: 'coupon_free',
+            organization: activated || org,
+            message: `Coupon ${appliedCoupon.code} applied — your plan is now active at KES 0!`,
+          });
+          return;
+        }
+      }
+
       if (!Number.isFinite(amountKes) || amountKes < 10) {
-        res.status(400).json({ error: 'Configured plan price must be at least KES 10.' });
+        res.status(400).json({ error: 'Final plan price must be at least KES 10 (or KES 0 with a 100% coupon).' });
         return;
       }
 
@@ -1775,6 +2014,7 @@ async function startServer() {
             platformBillingChannel: settings.platformBillingChannel,
           });
           if (stk.nagatoReference) attachNagatoReference(tx.id, stk.nagatoReference);
+          if (appliedCoupon?.valid) incrementCouponRedemption(appliedCoupon.code);
           res.status(202).json({
             mode: 'nagato',
             transaction: getTransactionById(tx.id) || tx,
@@ -1810,6 +2050,13 @@ async function startServer() {
         mode: 'sandbox',
       });
       const finalized = finalizeTransactionPaid(tx.id, `SBX-PLAN-${Date.now().toString(36).toUpperCase()}`);
+      if (appliedCoupon?.valid) incrementCouponRedemption(appliedCoupon.code);
+      if (finalized?.org) {
+        void sendLifecycleWhatsApp('plan_activated', finalized.org, {
+          ownerName: user.name,
+          planLabel: tx.campaignTitle,
+        }).catch(() => undefined);
+      }
       res.json({
         mode: 'sandbox',
         organization: finalized?.org || org,
@@ -1818,6 +2065,28 @@ async function startServer() {
       });
     })
   );
+
+  api.post('/dashboard/coupon/preview', requireOrgAuth, (req, res) => {
+    const rawPlan = String(req.body?.planType || 'monthly_1200');
+    const planType =
+      rawPlan === 'event_800'
+        ? 'event_800'
+        : rawPlan === 'business_2500'
+        ? 'business_2500'
+        : 'monthly_1200';
+    const billing = req.body?.billing === 'annual' && planType !== 'event_800' ? 'annual' : 'monthly';
+    const settings = getPlatformSettings();
+    const baseKes =
+      planType === 'event_800'
+        ? settings.eventPlanKes
+        : planType === 'business_2500'
+        ? settings.businessPlanKes
+        : settings.monthlyPlanKes;
+    const originalAmountKes =
+      billing === 'annual' ? Math.round(baseKes * 12 * 0.8) : Math.round(baseKes);
+    const evaluation = evaluateCoupon(String(req.body?.code || ''), planType, originalAmountKes);
+    res.json(evaluation);
+  });
 
   /* ---------- Operator CRM Auth & Nagato Middleman Hub ---------- */
   api.get('/operator/auth/status', (req, res) => {
@@ -1949,15 +2218,71 @@ async function startServer() {
         return;
       }
       const reg = await autoRegisterPayHeroChannel(org, org.destination);
-      const updated = updateOrgDestination(org.id, {
+      const destRes = updateOrgDestination(org.id, {
         ...org.destination,
         payheroChannelId: reg.channelId || org.destination.payheroChannelId,
         channelStatus: reg.status,
         registeredAtMs: Date.now(),
       });
-      res.json({ organization: updated, channelRegistration: reg });
+      res.json({ organization: destRes?.org || org, channelRegistration: reg });
     })
   );
+
+  api.post('/operator/orgs/:orgId/extend-trial', requireOperatorAuth, (req, res) => {
+    const days = Math.max(1, Math.min(365, Math.round(Number(req.body?.days) || 7)));
+    const updated = startOrExtendOrgTrial(String(req.params.orgId || ''), days);
+    if (!updated) {
+      res.status(404).json({ error: 'Organization not found.' });
+      return;
+    }
+    void sendLifecycleWhatsApp('trial_live', updated).catch(() => undefined);
+    res.json({ organization: updated, message: `Extended trial by ${days} days.` });
+  });
+
+  api.get('/operator/coupons', requireOperatorAuth, (_req, res) => {
+    res.json({ coupons: listCoupons() });
+  });
+
+  api.post('/operator/coupons', requireOperatorAuth, (req, res) => {
+    const b = req.body || {};
+    const discountType =
+      b.discountType === 'fixed_kes' || b.discountType === 'trial_days'
+        ? b.discountType
+        : 'percent';
+    const appliesTo =
+      b.appliesTo === 'event_800' ||
+      b.appliesTo === 'monthly_1200' ||
+      b.appliesTo === 'business_2500'
+        ? b.appliesTo
+        : 'all';
+    const coupon = upsertCoupon({
+      id: b.id ? String(b.id) : undefined,
+      code: String(b.code || ''),
+      description: b.description ? String(b.description) : undefined,
+      discountType,
+      value: Number(b.value),
+      appliesTo,
+      maxRedemptions: b.maxRedemptions !== undefined ? Number(b.maxRedemptions) : 0,
+      expiresAtMs:
+        b.expiresAtMs === null
+          ? null
+          : b.expiresAtMs
+          ? Number(b.expiresAtMs)
+          : undefined,
+      active: typeof b.active === 'boolean' ? b.active : true,
+      showOnSite: typeof b.showOnSite === 'boolean' ? b.showOnSite : false,
+    });
+    res.json({ coupon });
+  });
+
+  api.delete('/operator/coupons/:id', requireOperatorAuth, (req, res) => {
+    const ok = deleteCoupon(String(req.params.id || ''));
+    if (!ok) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
 
   api.get('/operator/api-keys', requireOperatorAuth, (_req, res) => {
     res.json({ keys: listCrmApiKeys() });
@@ -2008,6 +2333,11 @@ async function startServer() {
       'simLandlordImageUrl',
       'simEventImageUrl',
       'simFreelanceImageUrl',
+      'eventSpotlightImageUrl',
+      'qrShowcaseImageUrl',
+      'aboutBannerImageUrl',
+      'guidesBannerImageUrl',
+      'ogShareImageUrl',
     ];
     for (const key of imageKeys) {
       const val = (patch as Record<string, unknown>)[key];
@@ -2083,13 +2413,13 @@ async function startServer() {
       return;
     }
     const channelId = Number(req.body?.payheroChannelId || org.destination.payheroChannelId || 0);
-    const updated = updateOrgDestination(org.id, {
+    const destRes = updateOrgDestination(org.id, {
       ...org.destination,
       payheroChannelId: channelId || undefined,
       channelStatus: 'verified',
       registeredAtMs: Date.now(),
     });
-    res.json({ organization: updated });
+    res.json({ organization: destRes?.org || org });
   });
 
   app.use('/api/v1', api);
@@ -2169,11 +2499,18 @@ async function startServer() {
     });
   }
 
+  const trialTimer = setInterval(() => {
+    void sweepTrialNotifications().catch(() => undefined);
+  }, 15 * 60 * 1000);
+  trialTimer.unref?.();
+  void sweepTrialNotifications().catch(() => undefined);
+
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`FundTracka server listening on http://localhost:${PORT} (db=${getDatabaseMode()})`);
   });
 
   const handleShutdown = () => {
+    clearInterval(trialTimer);
     server.close(async () => {
       await shutdownStore();
       process.exit(0);

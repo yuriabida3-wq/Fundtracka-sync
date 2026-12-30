@@ -1,29 +1,30 @@
 # FundTracka (https://fundtracka.store)
 
-> Direct M-Pesa payment links, printable QR code posters, expense tracking, and role-based fund accountability for any business, church, landlord, or event in Kenya. Payments settle directly into the organization's own Till, Paybill, or Bank account—never a middleman wallet.
+> Click-and-pay M-Pesa payment links and event ticketing with QR door check-in for Kenya. Customers click your link, pay by M-Pesa STK push directly to your own Buy Goods Till or Paybill, and receive an instant branded receipt or single-use scannable event ticket.
 
 ## Key Facts
 - **Domain**: https://fundtracka.store
-- **Custody model**: Zero-custody direct settlement to merchant/organization Till, Paybill, or Bank.
-- **Who uses it**: Retail shops, salons, clinics, landlords & property managers, churches, schools, chamas, event organizers, freelancers, and NGOs.
+- **Settlement**: Direct to your own M-Pesa Buy Goods Till or Paybill (never held in a middleman wallet).
+- **Launch Trial**: 7-day free trial on new workspaces after connecting your Till or Paybill. Expired trial links pause automatically until renewed.
+- **Built for**: Event organizers & promoters, retail shops, salons, freelancers, churches, schools, chamas, and landlords across Kenya.
 - **Core features**:
-  - Instant shareable payment links & printable QR code posters
-  - Direct M-Pesa STK Push checkout with verified digital receipts
-  - Live fundraising goal progress bars & income vs. expense net balance tracking
-  - Multi-account teams with leader-controlled permissions (including Read-Only treasurer/auditor mode)
-  - Prepaid service wallet (minimum top-up KES 200) for processing fees
-  - Optional toggleable automated WhatsApp payment receipts (KES 1.50 per message)
-  - Exportable CSV & print-ready accountability reports
-  - 6-digit Email OTP verification on organization registration
+  - Customizable click-and-pay M-Pesa links (brand colors, cover banners, layout styles) & printable QR code posters
+  - Online event ticketing with ticket capacity & live remaining seat counts, free RSVP passes, and single-use QR codes
+  - Browser-based door camera scanner that blocks fake M-Pesa screenshots and reused tickets
+  - Branded customer receipts with your business or event logo
+  - Private dashboard accounting (collected income, expenses, net balance, CSV & PDF reports) — hidden from public payment links unless you opt in
+  - Multi-account teams with custom permissions (including read-only treasurer/auditor mode)
+  - Optional WhatsApp payment receipts (KES 1.50/msg from prepaid service wallet, min KES 200) and free WhatsApp account/trial updates
 
 ## Pricing (KES)
-- **Event Pass**: KES 800 per event (dedicated QR link, ticket/item tiers, reconciliation report)
-- **Organization**: KES 1,200/month or 20% off billed annually (unlimited links, team accounts, expenses, audit CSV)
-- **Business Pro**: KES 2,900/month or 20% off billed annually (multi-branch retail/services, custom WhatsApp receipt templates)
+- **Event Pass**: KES 800 one-time per event (QR tickets, door camera scanner, reconciliation reports)
+- **Organization**: KES 1,200/month (20% off billed annually) — unlimited payment links, team accounts, expenses, PDF/CSV reports
+- **Business Pro**: KES 2,900/month (20% off billed annually) — custom WhatsApp receipt templates, multi-category exports, priority support
+- Promo coupons supported at checkout.
 
 ## Key Pages
-- [Homepage](https://fundtracka.store/): Product overview, live M-Pesa checkout simulator, pricing, and fee calculator.
-- [Full Technical Overview](https://fundtracka.store/llms-full.txt): Detailed breakdown of workflows, roles, wallet mechanics, and FAQs.
-- [Grace Chapel Karen Demo](https://fundtracka.store/c/grace-chapel-karen): Live public church project page with goal & expense transparency.
-- [Acacia Court Apartments Demo](https://fundtracka.store/c/acacia-court-apartments): Live landlord monthly rent & deposit collection page.
-- [Nairobi Impact Gala Demo](https://fundtracka.store/c/nairobi-impact-gala): Live event ticket & scholarship drive page.
+- [Homepage](https://fundtracka.store/): Product overview, event ticketing & QR payment links, live checkout simulator, and pricing.
+- [Sell Event Tickets with M-Pesa QR Guide](https://fundtracka.store/guides/sell-event-tickets-mpesa-qr-kenya): How to stop fake M-Pesa screenshots and run fast door check-in.
+- [M-Pesa Payment Link Guide](https://fundtracka.store/guides/mpesa-payment-link-kenya): How to create a click-and-pay M-Pesa link for any business or event.
+- [Free M-Pesa QR Poster Tool](https://fundtracka.store/tools/mpesa-qr-poster): Generate a printable counter or gate QR poster free.
+- [Full Reference](https://fundtracka.store/llms-full.txt): Detailed workflows, pricing, roles, and FAQs.

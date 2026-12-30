@@ -35,16 +35,27 @@ export function GuidesIndexPage({ settings, onNavigate }: GuidesIndexPageProps) 
           / <span className="text-[#0B1026] dark:text-white font-semibold">Guides</span>
         </nav>
 
-        <p className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#60A5FA]">
-          Step-by-Step Guides
-        </p>
-        <h1 className="mt-1.5 font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#0B1026] dark:text-white">
-          FundTracka Guides
-        </h1>
-        <p className="mt-3 text-base text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
-          Simple, practical guides written for Kenyan churches, landlords, and teams collecting
-          payments via M-Pesa on phones.
-        </p>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+          <div className="md:col-span-7">
+            <p className="text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+              Step-by-step guides
+            </p>
+            <h1 className="mt-1.5 font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#0B1026] dark:text-white">
+              FundTracka Guides
+            </h1>
+            <p className="mt-3 text-base text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
+              Practical guides for Kenyan event organizers, shops, churches, and landlords selling
+              event tickets and collecting M-Pesa payments through one shareable link.
+            </p>
+          </div>
+          <div className="md:col-span-5 rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 h-44 sm:h-52 bg-slate-100 dark:bg-slate-800">
+            <img
+              src={site.guidesBannerImageUrl}
+              alt="FundTracka M-Pesa payment links and event ticketing guides"
+              className="w-full h-full object-cover"
+            />
+          </div>
+        </div>
 
         <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-5">
           {GUIDES.map((g) => (
@@ -86,7 +97,7 @@ export function GuidesIndexPage({ settings, onNavigate }: GuidesIndexPageProps) 
               Ready to try it on your phone?
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Print a quick M-Pesa QR poster or create your full FundTracka page. Free to sign up. Paid plans start at KES 800.
+              Print a quick M-Pesa QR poster or start your 7-day free trial on a full FundTracka page. Paid plans start at KES 800.
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5 shrink-0">
@@ -240,7 +251,7 @@ export function GuideArticlePage({ slug, settings, onNavigate }: GuideArticlePag
                 Try it on your phone
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                Print a free QR poster or create your full tracking page. Free to sign up. Paid plans start at KES 800.
+                Print a free QR poster or start your 7-day free trial with a customizable payment link. Paid plans start at KES 800.
               </p>
             </div>
             <div className="flex flex-wrap gap-2.5 shrink-0">

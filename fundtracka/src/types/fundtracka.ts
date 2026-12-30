@@ -13,6 +13,7 @@ export type IntegrationMode = 'nagato' | 'direct' | 'sandbox';
 export type CampaignItemType = 'collection' | 'ticket' | 'unit_rent';
 export type TicketStatus = 'valid' | 'used' | 'voided';
 export type TransactionKind = 'campaign_payment' | 'wallet_topup' | 'plan_payment';
+export type PublicLinkStyle = 'classic' | 'minimal' | 'spotlight';
 
 export interface PlatformBillingChannel {
   channelType: DestinationType;
@@ -74,13 +75,21 @@ export interface Organization {
   location: string;
   planType: PlanType;
   planStatus: 'active' | 'trial' | 'past_due';
+  trialStartedAtMs?: number;
+  trialEndsAtMs?: number;
+  trialReminderSentAtMs?: number;
+  trialExpiredNotifiedAtMs?: number;
+  appliedCouponCode?: string;
   brandColor: string;
   logoUrl?: string;
+  heroImageUrl?: string;
+  linkStyle?: PublicLinkStyle;
   contactPhone: string;
   contactEmail: string;
   whatsappEnabled: boolean;
   whatsappTemplate: string;
   showPublicExpenses: boolean;
+  showPublicTotals?: boolean;
   walletBalanceKes: number;
   lowBalanceThresholdKes: number;
   destination: PaymentDestination;
@@ -106,8 +115,14 @@ export interface PublicOrganization {
   location: string;
   brandColor: string;
   logoUrl?: string;
+  heroImageUrl?: string;
+  linkStyle?: PublicLinkStyle;
   showPublicExpenses: boolean;
+  showPublicTotals?: boolean;
   isLive?: boolean;
+  pausedReason?: 'setup' | 'trial_expired' | 'past_due';
+  trialActive?: boolean;
+  trialEndsAtMs?: number;
   destination: PublicDestination;
   createdAtMs: number;
 }
@@ -150,6 +165,7 @@ export interface Campaign {
   listedOnPublicEvents?: boolean;
   ticketCapacity?: number;
   ticketsSold?: number;
+  ticketsRemaining?: number;
   createdAtMs: number;
 }
 
@@ -278,6 +294,45 @@ export interface CrmApiKeySummary {
   revoked: boolean;
 }
 
+export type CouponDiscountType = 'percent' | 'fixed_kes' | 'trial_days';
+export type CouponScope = 'all' | PlanType;
+
+export interface Coupon {
+  id: string;
+  code: string;
+  description: string;
+  discountType: CouponDiscountType;
+  value: number;
+  appliesTo: CouponScope;
+  maxRedemptions: number;
+  redemptionCount: number;
+  expiresAtMs?: number;
+  active: boolean;
+  showOnSite?: boolean;
+  createdAtMs: number;
+}
+
+export interface PublicCouponSummary {
+  code: string;
+  description: string;
+  discountType: CouponDiscountType;
+  value: number;
+  appliesTo: CouponScope;
+  expiresAtMs?: number;
+}
+
+export interface CouponEvaluation {
+  valid: boolean;
+  code: string;
+  message: string;
+  discountType?: CouponDiscountType;
+  value?: number;
+  originalAmountKes: number;
+  discountAmountKes: number;
+  finalAmountKes: number;
+  extraTrialDays?: number;
+}
+
 export interface SiteContent {
   heroImageUrl: string;
   heroBadge: string;
@@ -293,6 +348,11 @@ export interface SiteContent {
   simLandlordImageUrl: string;
   simEventImageUrl: string;
   simFreelanceImageUrl: string;
+  eventSpotlightImageUrl: string;
+  qrShowcaseImageUrl: string;
+  aboutBannerImageUrl: string;
+  guidesBannerImageUrl: string;
+  ogShareImageUrl: string;
   ctaTitle: string;
   ctaSubtitle: string;
   ctaButtonLabel: string;
@@ -306,6 +366,18 @@ export interface PlatformSettings {
   businessPlanKes: number;
   whatsappUnitFeeKes: number;
   payheroWhatsappWholesaleKes: number;
+  trialEnabled?: boolean;
+  trialDays?: number;
+  promoBannerEnabled?: boolean;
+  promoBannerText?: string;
+  promoBannerCouponCode?: string;
+  promoBannerCta?: string;
+  lifecycleWhatsappEnabled?: boolean;
+  welcomeWhatsappTemplate?: string;
+  trialLiveWhatsappTemplate?: string;
+  trialReminderWhatsappTemplate?: string;
+  trialExpiredWhatsappTemplate?: string;
+  planActivatedWhatsappTemplate?: string;
   markupTiers: MarkupTier[];
   nagatoWebhookUrl?: string;
   platformBillingChannel?: PlatformBillingChannel;
@@ -371,10 +443,11 @@ export interface PublicOrgPayload {
     unitRef?: string;
   }>;
   stats: {
-    totalRaisedKes: number;
-    totalExpensesKes: number;
-    netBalanceKes: number;
-    totalTransactions: number;
+    totalRaisedKes?: number;
+    totalExpensesKes?: number;
+    netBalanceKes?: number;
+    totalTransactions?: number;
     totalContributors: number;
+    totalTicketsSold?: number;
   };
 }

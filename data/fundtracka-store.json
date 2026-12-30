@@ -1,0 +1,125 @@
+{
+  "settings": {
+    "monthlyPlanKes": 1200,
+    "eventPlanKes": 800,
+    "businessPlanKes": 2900,
+    "whatsappUnitFeeKes": 1.5,
+    "payheroWhatsappWholesaleKes": 0.6,
+    "trialEnabled": true,
+    "trialDays": 7,
+    "promoBannerEnabled": true,
+    "promoBannerText": "Launch Offer: Get a 7-day free trial once your Till or Paybill is linked — plus 20% off your first plan.",
+    "promoBannerCouponCode": "LAUNCH20",
+    "promoBannerCta": "Start Free Trial",
+    "lifecycleWhatsappEnabled": true,
+    "welcomeWhatsappTemplate": "Welcome to FundTracka, {name}! Your workspace \"{org}\" ({link}) is ready. Next step: connect your M-Pesa Till or Paybill inside Setup to unlock your {trialDays}-day free trial.",
+    "trialLiveWhatsappTemplate": "Your FundTracka page \"{org}\" is now live! Share {link} so customers can click and pay via M-Pesa. Your {trialDays}-day free trial runs until {trialEnd}.",
+    "trialReminderWhatsappTemplate": "Heads up {name}: your FundTracka free trial for \"{org}\" ends on {trialEnd}. Pick a plan inside your dashboard so your payment link {link} stays live without interruption.",
+    "trialExpiredWhatsappTemplate": "Your FundTracka free trial for \"{org}\" has ended and {link} is temporarily paused. Sign in to choose a plan (or apply a coupon) to resume payments right away.",
+    "planActivatedWhatsappTemplate": "Thank you {name}! Your {plan} for \"{org}\" is active. Your payment link {link} is live and ready for M-Pesa payments.",
+    "markupTiers": [
+      {
+        "id": "tier-micro",
+        "label": "KES 1 – 999",
+        "minAmountKes": 1,
+        "maxAmountKes": 999,
+        "markupPercent": 1.2
+      },
+      {
+        "id": "tier-mid",
+        "label": "KES 1,000 – 9,999",
+        "minAmountKes": 1000,
+        "maxAmountKes": 9999,
+        "markupPercent": 0.9
+      },
+      {
+        "id": "tier-growth",
+        "label": "KES 10,000 – 49,999",
+        "minAmountKes": 10000,
+        "maxAmountKes": 49999,
+        "markupPercent": 0.65
+      },
+      {
+        "id": "tier-major",
+        "label": "KES 50,000+",
+        "minAmountKes": 50000,
+        "maxAmountKes": null,
+        "markupPercent": 0.4
+      }
+    ],
+    "updatedAtMs": 1798608501655
+  },
+  "organizations": [
+    {
+      "id": "org_my9p2rca_ee072e98",
+      "name": "Nairobi Afro Fest",
+      "slug": "nairobi-afro-fest",
+      "category": "event",
+      "tagline": "Direct M-Pesa collections for Nairobi Afro Fest",
+      "description": "Direct M-Pesa collection page for Nairobi Afro Fest.",
+      "location": "Nairobi",
+      "planType": "event_800",
+      "planStatus": "trial",
+      "brandColor": "#2563EB",
+      "linkStyle": "classic",
+      "contactPhone": "0712345678",
+      "contactEmail": "founder@nairobifest.ke",
+      "whatsappEnabled": true,
+      "whatsappTemplate": "{org}: Thank you {name} for your verified KES {amount} payment for {campaign}. M-Pesa Ref: {receipt}. Funds settled directly to {destination}.",
+      "showPublicExpenses": false,
+      "showPublicTotals": false,
+      "walletBalanceKes": 0,
+      "lowBalanceThresholdKes": 200,
+      "destination": {
+        "type": "till",
+        "providerName": "Safaricom M-Pesa Buy Goods",
+        "shortCode": "",
+        "accountName": "Nairobi Afro Fest",
+        "channelStatus": "pending"
+      },
+      "createdAtMs": 1798608524266
+    }
+  ],
+  "users": [
+    {
+      "id": "usr_my9p2rca_a6a00a1f",
+      "orgId": "org_my9p2rca_ee072e98",
+      "name": "Amani K",
+      "email": "founder@nairobifest.ke",
+      "phone": "0712345678",
+      "role": "owner",
+      "permissions": {
+        "readOnly": false,
+        "manageCampaigns": true,
+        "recordExpenses": true,
+        "exportReports": true,
+        "manageWallet": true,
+        "manageTeam": true,
+        "scanTickets": true
+      },
+      "status": "active",
+      "passwordHash": "8693bdf350cd130ef56d4e401fb189a9:c88989725d646f5f28170a2e761e284d23aa861b9d24568aec1c6efd2c9568901769618c93b7f29a8b2a3e7a43a49ccbe89157b47efb98b1422a67bcadc49339",
+      "createdAtMs": 1798608524266
+    }
+  ],
+  "campaigns": [],
+  "tickets": [],
+  "expenses": [],
+  "transactions": [],
+  "walletLedger": [],
+  "whatsappLogs": [
+    {
+      "id": "wa_my9p2res_25ffe309",
+      "orgId": "org_my9p2rca_ee072e98",
+      "orgName": "Nairobi Afro Fest",
+      "transactionId": "lifecycle:welcome",
+      "recipientPhone": "0712345678",
+      "messagePreview": "Welcome to FundTracka, Amani K! Your workspace \"Nairobi Afro Fest\" (https://ais-dev-vllj3fumnlt3jx2uq2e6q4-711180167321.europe-west2.run.app/c/nairobi-afro-fest) is ready. Next step: connect your M-Pesa Till or Paybill inside Setup to unlock your 7-day free trial.",
+      "feeKes": 0,
+      "status": "sandbox",
+      "createdAtMs": 1798608524356
+    }
+  ],
+  "crmApiKeys": [],
+  "coupons": []
+}

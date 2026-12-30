@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Church,
+  Copy,
   Eye,
   GraduationCap,
   HeartPulse,
@@ -22,12 +23,16 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
-  Sparkles,
+  Tag,
   Ticket,
   Users,
 } from 'lucide-react';
 import { fetchPublicEvents } from '../services/api';
-import type { PlatformSettings, PublicEventListing } from '../types/fundtracka';
+import type {
+  PlatformSettings,
+  PublicCouponSummary,
+  PublicEventListing,
+} from '../types/fundtracka';
 import { formatKes } from '../utils/fees';
 import { useRevealSnap } from '../utils/useRevealSnap';
 import { resolveSiteContent } from '../utils/siteContent';
@@ -37,6 +42,7 @@ import type { AppRoute } from './TopBar';
 
 interface LandingPageProps {
   settings: PlatformSettings | null;
+  publicCoupons?: PublicCouponSummary[];
   onNavigate: (route: AppRoute) => void;
 }
 
@@ -48,8 +54,8 @@ interface SimPreset {
   category: string;
   destination: string;
   image: string;
-  raisedStart: number;
-  goal: number;
+  ticketCapacity?: number;
+  ticketsSoldStart?: number;
   quickAmounts: number[];
   defaultAmount: number;
   unitLabel: string;
@@ -63,12 +69,10 @@ const SIM_PRESETS: SimPreset[] = [
     id: 'church',
     label: 'Church',
     orgName: 'Grace Chapel Karen',
-    title: 'Sanctuary Roof Drive',
+    title: 'Sanctuary Offering & Building',
     category: 'Building Fund',
     destination: 'Paybill 522533 · Acct ROOF',
     image: '/images/church-project.jpg',
-    raisedStart: 382500,
-    goal: 500000,
     quickAmounts: [500, 1000, 2500, 5000],
     defaultAmount: 1000,
     unitLabel: 'Note / Group',
@@ -84,8 +88,6 @@ const SIM_PRESETS: SimPreset[] = [
     category: 'Boutique Order',
     destination: 'Till 884210 · Buy Goods',
     image: '/images/hero-qr.jpg',
-    raisedStart: 64200,
-    goal: 120000,
     quickAmounts: [1200, 2500, 4000, 6500],
     defaultAmount: 2500,
     unitLabel: 'Item / Size',
@@ -101,8 +103,6 @@ const SIM_PRESETS: SimPreset[] = [
     category: 'Tenant Portal',
     destination: 'Paybill 400222 · Acct RENT',
     image: '/images/landlord-apartments.jpg',
-    raisedStart: 148000,
-    goal: 210000,
     quickAmounts: [12000, 18000, 25000, 32000],
     defaultAmount: 18000,
     unitLabel: 'Unit / House No.',
@@ -114,12 +114,12 @@ const SIM_PRESETS: SimPreset[] = [
     id: 'event',
     label: 'Event',
     orgName: 'Nairobi Impact Gala',
-    title: 'VIP & Regular Tickets',
+    title: 'VIP & Regular QR Tickets',
     category: 'Annual Summit',
     destination: 'Till 719402 · Buy Goods',
     image: '/images/event-gathering.jpg',
-    raisedStart: 92000,
-    goal: 150000,
+    ticketCapacity: 200,
+    ticketsSoldStart: 86,
     quickAmounts: [800, 1500, 3000, 5000],
     defaultAmount: 1500,
     unitLabel: 'Guest Pass',
@@ -135,8 +135,6 @@ const SIM_PRESETS: SimPreset[] = [
     category: 'Client Deposit',
     destination: 'Till 605318 · Buy Goods',
     image: '/images/hero-qr.jpg',
-    raisedStart: 35000,
-    goal: 70000,
     quickAmounts: [5000, 15000, 25000, 35000],
     defaultAmount: 15000,
     unitLabel: 'Invoice Ref',
@@ -159,7 +157,7 @@ const BUSINESS_TYPES = [
 
 type SimPhase = 'checkout' | 'stk' | 'done';
 
-export function LandingPage({ settings, onNavigate }: LandingPageProps) {
+export function LandingPage({ settings, publicCoupons = [], onNavigate }: LandingPageProps) {
   const siteContent = resolveSiteContent(settings?.siteContent);
   const simImageByPreset: Record<string, string> = {
     church: siteContent.simChurchImageUrl,
@@ -174,16 +172,17 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
   }));
 
   // Live Simulator state
-  const [presetId, setPresetId] = useState<string>('church');
+  const [presetId, setPresetId] = useState<string>('event');
   const preset = simPresets.find((p) => p.id === presetId) ?? simPresets[0];
   const [simAmount, setSimAmount] = useState<number>(preset.defaultAmount);
   const [simPhone, setSimPhone] = useState<string>('0712 345 678');
   const [simUnit, setSimUnit] = useState<string>(preset.defaultUnit);
   const [simPhase, setSimPhase] = useState<SimPhase>('checkout');
   const [simPinCount, setSimPinCount] = useState<number>(0);
-  const [simBonus, setSimBonus] = useState<number>(0);
+  const [simTicketsBought, setSimTicketsBought] = useState<number>(0);
   const [simReceipt, setSimReceipt] = useState<string>('');
   const [simScanState, setSimScanState] = useState<'unscanned' | 'admitted' | 'blocked'>('unscanned');
+  const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
 
   // Public Upcoming Listed Events
   const [listedEvents, setListedEvents] = useState<PublicEventListing[]>([]);
@@ -213,7 +212,7 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
     setSimUnit(next.defaultUnit);
     setSimPhase('checkout');
     setSimPinCount(0);
-    setSimBonus(0);
+    setSimTicketsBought(0);
     setSimScanState('unscanned');
   };
 
@@ -236,7 +235,9 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
   const confirmSimPayment = () => {
     const code = `SL${Math.floor(10 + Math.random() * 89)}FT${Math.floor(1000 + Math.random() * 8999)}`;
     setSimReceipt(code);
-    setSimBonus((prev) => prev + simAmount);
+    if (preset.ticketCapacity) {
+      setSimTicketsBought((prev) => prev + 1);
+    }
     setSimScanState('unscanned');
     setSimPhase('done');
   };
@@ -251,12 +252,26 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
     setSimScanState('unscanned');
   };
 
-  const simRaised = preset.raisedStart + simBonus;
-  const simPct = Math.min(100, Math.round((simRaised / preset.goal) * 100));
+  const simCapacity = preset.ticketCapacity || 0;
+  const simSold = (preset.ticketsSoldStart || 0) + simTicketsBought;
+  const simSeatsLeft = simCapacity > 0 ? Math.max(0, simCapacity - simSold) : 0;
+  const simSeatsPct = simCapacity > 0 ? Math.min(100, Math.round((simSeatsLeft / simCapacity) * 100)) : 0;
 
   const eventPrice = settings?.eventPlanKes ?? 800;
   const orgMonthly = settings?.monthlyPlanKes ?? 1200;
   const bizMonthly = settings?.businessPlanKes ?? 2900;
+  const trialEnabled = settings?.trialEnabled !== false;
+  const trialDays = settings?.trialDays ?? 7;
+  const promoBannerEnabled = settings?.promoBannerEnabled !== false;
+  const featuredCouponCode =
+    settings?.promoBannerCouponCode?.trim() || publicCoupons[0]?.code || '';
+  const featuredCoupon = publicCoupons.find((c) => c.code === featuredCouponCode) || publicCoupons[0];
+
+  const handleCopyCoupon = (code: string) => {
+    navigator.clipboard?.writeText(code).catch(() => undefined);
+    setCopiedCoupon(code);
+    window.setTimeout(() => setCopiedCoupon((cur) => (cur === code ? null : cur)), 1800);
+  };
 
   const orgDisplayPrice = billing === 'annual' ? Math.round(orgMonthly * 0.8) : orgMonthly;
   const bizDisplayPrice = billing === 'annual' ? Math.round(bizMonthly * 0.8) : bizMonthly;
@@ -267,6 +282,49 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
 
   return (
     <main ref={mainRef} className="overflow-x-clip">
+      {promoBannerEnabled && (trialEnabled || featuredCoupon || publicCoupons.length > 0) && (
+        <div className="bg-[#0B1026] text-white border-b border-white/10">
+          <div className="max-w-6xl mx-auto px-5 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Tag className="w-3.5 h-3.5 text-[#2DD4BF] shrink-0" />
+              <span className="text-slate-100 font-medium break-words">
+                {settings?.promoBannerText ||
+                  `${trialDays}-day free launch trial when you connect your Till or Paybill.`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {featuredCouponCode && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyCoupon(featuredCouponCode)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 font-mono-num font-bold text-[#2DD4BF] cursor-pointer"
+                >
+                  <span>{featuredCouponCode}</span>
+                  {featuredCoupon?.discountType === 'percent' && (
+                    <span className="text-[10px] font-sans text-white/80">
+                      ({featuredCoupon.value}% off)
+                    </span>
+                  )}
+                  {copiedCoupon === featuredCouponCode ? (
+                    <Check className="w-3 h-3 text-white" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-white/80" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'onboarding' })}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white font-semibold cursor-pointer"
+              >
+                {settings?.promoBannerCta || `Start ${trialDays}-day trial`}
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 1. HERO — Clean Visual Opening (Zero Tracked-Money Claim) */}
       <section className="relative pt-10 pb-16 sm:pt-14 sm:pb-24">
         <div
@@ -323,7 +381,7 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
               </button>
             </div>
             <p className="mt-2.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-              Free to sign up. Paid plans start at KES 800.
+              7-day free trial when you connect your Till or Paybill. Free WhatsApp launch updates included.
             </p>
 
             {/* 3 Scannable Trust Chips */}
@@ -359,8 +417,8 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
               <div className="absolute bottom-4 left-4 right-4 sm:bottom-5 sm:left-5 sm:right-5 rounded-2xl bg-white/95 dark:bg-[#0F1629]/95 backdrop-blur-md p-4 border border-white/60 dark:border-slate-700/80 shadow-xl">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#2563EB] dark:text-[#3B82F6]">
-                      Live Campaign
+                    <div className="text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                      Event Tickets &amp; M-Pesa Links
                     </div>
                     <div className="font-display text-sm sm:text-base font-bold text-[#0B1026] dark:text-white truncate">
                       {siteContent.heroCardTitle}
@@ -458,10 +516,10 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
                 </svg>
               </div>
               <h3 className="font-display text-xl font-bold text-[#0B1026] dark:text-white">
-                Sign Up &amp; Set Up Free
+                Connect Your Till or Paybill
               </h3>
               <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-                Create your free account in seconds, then connect your Till, Paybill, or Bank inside your dashboard.
+                Create your account and link your Safaricom Till or Paybill using the guided wizard to start your 7-day free trial.
               </p>
             </div>
 
@@ -542,17 +600,26 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
         <div className="max-w-6xl mx-auto px-5 sm:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
             <div data-reveal="left" className="lg:col-span-6">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-[#0D9488] dark:text-[#2DD4BF] mb-2">
-                <Sparkles className="w-3.5 h-3.5" />
-                Interactive Preview
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D9488] dark:text-[#2DD4BF] mb-2">
+                <Smartphone className="w-3.5 h-3.5" />
+                Click-and-pay checkout preview
               </span>
               <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0B1026] dark:text-white">
-                Try the exact payment page your customers see
+                One link where customers click and pay
               </h2>
               <p className="mt-3 text-slate-600 dark:text-slate-300 max-w-lg">
-                Pick any business below and send a test M-Pesa prompt inside the phone. Watch the
-                verified receipt, WhatsApp alert, and live goal bar update instantly.
+                Pick any business below and test an M-Pesa prompt inside the phone. See how your
+                event tickets, branded receipts, and QR door passes work without fake M-Pesa screenshots.
               </p>
+              <div className="mt-5 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 h-36 max-w-md bg-slate-100 dark:bg-slate-800">
+                <img
+                  src={siteContent.qrShowcaseImageUrl}
+                  alt="Shareable M-Pesa payment link and printable QR counter poster"
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-full object-cover"
+                />
+              </div>
 
               <div className="mt-6 flex flex-wrap gap-2">
                 {simPresets.map((item) => {
@@ -644,20 +711,33 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
                   </div>
 
                   <div className="px-4 py-3 bg-white dark:bg-[#0F1629] border-b border-slate-200/80 dark:border-slate-800">
-                    <div className="flex items-center justify-between text-xs mb-1.5">
-                      <span className="font-mono-num font-semibold text-[#0B1026] dark:text-white">
-                        {formatKes(simRaised)}
-                      </span>
-                      <span className="font-mono-num text-slate-500 dark:text-slate-400">
-                        {simPct}% of {formatKes(preset.goal)}
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0D9488] transition-all duration-700 ease-out"
-                        style={{ width: `${simPct}%` }}
-                      />
-                    </div>
+                    {simCapacity > 0 ? (
+                      <>
+                        <div className="flex items-center justify-between text-xs mb-1.5">
+                          <span className="font-mono-num font-semibold text-[#0B1026] dark:text-white">
+                            {simSeatsLeft} of {simCapacity} passes left
+                          </span>
+                          <span className="font-mono-num text-[#0D9488] dark:text-[#2DD4BF] font-semibold">
+                            {simSold} sold
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0D9488] transition-all duration-700 ease-out"
+                            style={{ width: `${simSeatsPct}%` }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#0B1026] dark:text-white">
+                          Private direct M-Pesa checkout
+                        </span>
+                        <span className="font-mono-num text-[11px] font-semibold text-[#0D9488] dark:text-[#2DD4BF] shrink-0">
+                          Totals hidden
+                        </span>
+                      </div>
+                    )}
                     <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
                       <span className="inline-flex items-center gap-1 truncate">
                         <ShieldCheck className="w-3 h-3 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />
@@ -1023,8 +1103,18 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
               </div>
             </div>
 
-            {/* Kenya Ticketing Pricing Comparison */}
-            <div data-reveal="right" data-reveal-delay="1" className="lg:col-span-6 rounded-3xl p-6 sm:p-7 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+            {/* Event Spotlight Image + Kenya Ticketing Pricing Comparison */}
+            <div data-reveal="right" data-reveal-delay="1" className="lg:col-span-6 rounded-3xl overflow-hidden bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+              <div className="h-44 sm:h-52 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <img
+                  src={siteContent.eventSpotlightImageUrl}
+                  alt="Kenyan event attendees checking in with FundTracka single-use QR tickets"
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="p-6 sm:p-7 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white">
                   Why Kenyan organizers switch to FundTracka
@@ -1064,6 +1154,7 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
                     </span>
                   </div>
                 ))}
+              </div>
               </div>
             </div>
           </div>
@@ -1116,8 +1207,9 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
                           </p>
                         )}
                         <p className="font-mono-num">
-                          {ev.ticketsSold} passes issued
-                          {ev.ticketCapacity ? ` · ${Math.max(0, ev.ticketCapacity - ev.ticketsSold)} left` : ''}
+                          {ev.ticketCapacity
+                            ? `${Math.max(0, ev.ticketCapacity - ev.ticketsSold)} of ${ev.ticketCapacity} tickets left`
+                            : `${ev.ticketsSold} passes issued`}
                         </p>
                       </div>
                       <button
@@ -1141,12 +1233,15 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
       <section className="py-16 sm:py-24 bg-white dark:bg-[#0B1122] border-t border-slate-200/70 dark:border-slate-800/80 transition-colors">
         <div className="max-w-6xl mx-auto px-5 sm:px-8">
           <div data-reveal="up" className="text-center max-w-2xl mx-auto mb-12">
-            <span className="text-xs font-bold uppercase tracking-[0.14em] text-[#0D9488] dark:text-[#2DD4BF]">
-              Full Accountability
+            <span className="text-xs font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+              Private by default
             </span>
             <h2 className="mt-1.5 font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#0B1026] dark:text-white">
-              Track every shilling in—and out
+              Your revenue stays private unless you share it
             </h2>
+            <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300">
+              Public payment links show your items, ticket prices, and M-Pesa checkout—never your total sales or balance unless you opt in from Settings.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1285,7 +1380,7 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
               Flat packages. Keep 100% of every payout.
             </h2>
             <p className="mt-2.5 text-sm sm:text-base text-slate-600 dark:text-slate-300">
-              Free to sign up. Paid plans start at KES 800. No setup fees (others charge KES 8,000+ upfront) and no revenue hold on your money.
+              Try FundTracka free for 7 days once you link your Till or Paybill. Plans start at KES 800, with promo coupons supported at checkout.
             </p>
 
             {/* Monthly / Annual Toggle */}
@@ -1316,6 +1411,38 @@ export function LandingPage({ settings, onNavigate }: LandingPageProps) {
                 </span>
               </button>
             </div>
+
+            {publicCoupons.length > 0 && (
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Launch coupons:
+                </span>
+                {publicCoupons.slice(0, 4).map((c) => {
+                  const benefit =
+                    c.discountType === 'percent'
+                      ? `${c.value}% off`
+                      : c.discountType === 'fixed_kes'
+                      ? `KES ${c.value} off`
+                      : `+${c.value}d trial`;
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      onClick={() => handleCopyCoupon(c.code)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0F1629] hover:border-[#2563EB] text-xs cursor-pointer"
+                    >
+                      <span className="font-mono-num font-bold text-[#2563EB] dark:text-[#60A5FA]">{c.code}</span>
+                      <span className="text-slate-600 dark:text-slate-300">· {benefit}</span>
+                      {copiedCoupon === c.code ? (
+                        <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">

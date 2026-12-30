@@ -5,7 +5,6 @@ import {
   Eye,
   EyeOff,
   MailCheck,
-  Sparkles,
 } from 'lucide-react';
 import {
   checkSlugAvailability,
@@ -190,15 +189,14 @@ export function OnboardingWizard({ settings, onRegistered, onNavigate }: Onboard
   return (
     <main className="max-w-2xl mx-auto px-4 sm:px-8 py-8 lg:py-14">
       <div className="mb-6">
-        <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#60A5FA] mb-1">
-          <Sparkles className="w-3.5 h-3.5" />
-          Quick Free Sign Up
+        <p className="text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] mb-1">
+          Start your 7-day free trial
         </p>
         <h1 className="font-display text-2xl sm:text-4xl font-bold text-[#0B1026] dark:text-white tracking-tight">
-          Create your free FundTracka account
+          Create your FundTracka account
         </h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-          Start with just your account details. Once signed in, use the <strong className="text-[#0B1026] dark:text-white">Setup</strong> menu inside your dashboard to build and preview your payment page for free—only pay for a plan when you are ready to go live.
+          Sign up with your name, phone, and verified email. We send a free WhatsApp welcome update, then you connect your Till or Paybill inside Setup to launch your 7-day free trial.
         </p>
       </div>
 
@@ -406,10 +404,10 @@ export function OnboardingWizard({ settings, onRegistered, onNavigate }: Onboard
         <div className="rounded-2xl bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-800 p-3.5 text-xs text-slate-600 dark:text-slate-300 space-y-1">
           <p className="font-semibold text-[#0B1026] dark:text-white flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />
-            Set up everything inside your account before paying
+            7-day free launch trial + free WhatsApp account alerts
           </p>
           <p>
-            Free to sign up (starts with KES 0.00 wallet). Paid plans start at {formatKes(startingPlanKes)} to go live, plus prepaid Service Wallet top-ups (from KES 200) for M-Pesa transaction costs.
+            Accounts start with a KES 0.00 Service Wallet (no free credit). Link your Till or Paybill to go live free for 7 days; plans start at {formatKes(startingPlanKes)} afterward, and promo coupons work at checkout.
           </p>
         </div>
 

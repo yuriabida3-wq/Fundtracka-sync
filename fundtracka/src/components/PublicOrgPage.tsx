@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -17,8 +17,13 @@ import {
   initiatePublicPayment,
 } from '../services/api';
 import type { Campaign, EventTicket, PublicOrgPayload, Transaction } from '../types/fundtracka';
+import {
+  buildBrandHeroGradient,
+  getContrastTextColor,
+  hexToRgba,
+  normalizeBrandHex,
+} from '../utils/brandTheme';
 import { formatKes, isValidKenyanPhone } from '../utils/fees';
-import { useRevealSnap } from '../utils/useRevealSnap';
 import { BrandedReceiptCard } from './BrandedReceiptCard';
 import { QrPosterCard } from './QrCodePoster';
 import type { AppRoute } from './TopBar';
@@ -28,12 +33,16 @@ interface PublicOrgPageProps {
   onNavigate: (route: AppRoute) => void;
 }
 
+function computeSeatsLeft(camp: Campaign): number | null {
+  if (camp.itemType !== 'ticket' || !camp.ticketCapacity) return null;
+  if (typeof camp.ticketsRemaining === 'number') return Math.max(0, camp.ticketsRemaining);
+  return Math.max(0, camp.ticketCapacity - (camp.ticketsSold || 0));
+}
+
 export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
   const [data, setData] = useState<PublicOrgPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const mainRef = useRef<HTMLElement | null>(null);
-  useRevealSnap(mainRef, [data?.organization.slug, data?.campaigns.length]);
 
   const [qrCampaign, setQrCampaign] = useState<Campaign | null | undefined>(undefined);
   const [checkoutCampaign, setCheckoutCampaign] = useState<Campaign | null>(null);
@@ -60,13 +69,66 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
     fetchPublicOrg(slug)
       .then((payload) => {
         setData(payload);
-        document.title = `${payload.organization.name} — Pay via M-Pesa | FundTracka`;
-        const metaDesc = document.querySelector('meta[name="description"]');
-        if (metaDesc) {
-          metaDesc.setAttribute(
-            'content',
-            `${payload.organization.tagline}. Pay easily via M-Pesa on FundTracka.`
+        const org = payload.organization;
+        const pageTitle = `${org.name} — Pay via M-Pesa & Event Tickets | FundTracka`;
+        const pageDesc = `${org.tagline}. Click and pay via M-Pesa directly to ${org.name}.`;
+        const canonicalHref = `https://fundtracka.store/c/${encodeURIComponent(org.slug)}`;
+        document.title = pageTitle;
+        const setMeta = (selector: string, content: string) => {
+          const el = document.querySelector(selector);
+          if (el) el.setAttribute('content', content);
+        };
+        setMeta('meta[name="description"]', pageDesc);
+        setMeta('meta[property="og:title"]', pageTitle);
+        setMeta('meta[property="og:description"]', pageDesc);
+        setMeta('meta[property="og:url"]', canonicalHref);
+        if (org.logoUrl || org.heroImageUrl) {
+          setMeta('meta[property="og:image"]', org.logoUrl || org.heroImageUrl || '');
+        }
+        const canonical = document.querySelector('link[rel="canonical"]');
+        if (canonical) canonical.setAttribute('href', canonicalHref);
+
+        // Emit Event JSON-LD for active ticket events with real capacity & availability
+        const existingLd = document.getElementById('ft-dynamic-event-ld');
+        if (existingLd) existingLd.remove();
+        const ticketCamps = payload.campaigns.filter((c) => c.itemType === 'ticket' && c.published);
+        if (ticketCamps.length > 0) {
+          const ld = document.createElement('script');
+          ld.id = 'ft-dynamic-event-ld';
+          ld.type = 'application/ld+json';
+          ld.textContent = JSON.stringify(
+            ticketCamps.map((c) => {
+              const seats = computeSeatsLeft(c);
+              const avail =
+                seats === 0
+                  ? 'https://schema.org/SoldOut'
+                  : seats !== null && seats <= 10
+                  ? 'https://schema.org/LimitedAvailability'
+                  : 'https://schema.org/InStock';
+              return {
+                '@context': 'https://schema.org',
+                '@type': 'Event',
+                name: c.title,
+                description: c.summary,
+                startDate: c.eventDateIso || undefined,
+                maximumAttendeeCapacity: c.ticketCapacity || undefined,
+                remainingAttendeeCapacity: seats !== null ? seats : undefined,
+                location: c.eventVenue
+                  ? { '@type': 'Place', name: c.eventVenue, address: org.location }
+                  : { '@type': 'Place', name: org.location },
+                image: c.imageUrls?.[0] || c.imageUrl,
+                organizer: { '@type': 'Organization', name: org.name, url: canonicalHref },
+                offers: {
+                  '@type': 'Offer',
+                  price: String(c.unitAmountKes || 0),
+                  priceCurrency: 'KES',
+                  availability: avail,
+                  url: canonicalHref,
+                },
+              };
+            })
           );
+          document.head.appendChild(ld);
         }
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load organization.'))
@@ -76,7 +138,9 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
   useEffect(() => {
     loadOrg();
     return () => {
-      document.title = 'FundTracka — Direct M-Pesa Collections & Live Fund Tracking';
+      document.title = 'FundTracka — M-Pesa Payment Links, Event Tickets & QR Check-in';
+      const existingLd = document.getElementById('ft-dynamic-event-ld');
+      if (existingLd) existingLd.remove();
     };
   }, [slug]);
 
@@ -120,10 +184,15 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
 
   const isTicketCampaign = checkoutCampaign?.itemType === 'ticket';
   const isFreeRsvp = Boolean(isTicketCampaign && checkoutCampaign?.unitAmountKes === 0);
+  const checkoutSeatsLeft = checkoutCampaign ? computeSeatsLeft(checkoutCampaign) : null;
+  const maxTicketQty =
+    checkoutSeatsLeft !== null ? Math.min(10, Math.max(1, checkoutSeatsLeft)) : 10;
+  const safeQuantity = Math.max(1, Math.min(quantity, maxTicketQty));
+
   const totalCheckoutKes = isFreeRsvp
     ? 0
     : isTicketCampaign && checkoutCampaign?.pricingMode === 'fixed'
-    ? Math.round((checkoutCampaign.unitAmountKes || 0) * quantity)
+    ? Math.round((checkoutCampaign.unitAmountKes || 0) * safeQuantity)
     : amountKes;
 
   const handleInitiate = async (e: React.FormEvent) => {
@@ -132,6 +201,14 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
     setStkError(null);
     if (!isValidKenyanPhone(payerPhone)) {
       setStkError('Enter a valid Kenyan M-Pesa number (e.g. 0712 345 678).');
+      return;
+    }
+    if (checkoutSeatsLeft !== null && checkoutSeatsLeft <= 0) {
+      setStkError('This event is sold out.');
+      return;
+    }
+    if (checkoutSeatsLeft !== null && safeQuantity > checkoutSeatsLeft) {
+      setStkError(`Only ${checkoutSeatsLeft} ticket${checkoutSeatsLeft === 1 ? '' : 's'} remaining.`);
       return;
     }
     if (!isFreeRsvp && totalCheckoutKes < 10) {
@@ -147,7 +224,7 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
         payerName: payerName.trim() || 'Supporter',
         payerPhone,
         unitRef: unitRef.trim() || undefined,
-        quantity: isTicketCampaign ? quantity : 1,
+        quantity: isTicketCampaign ? safeQuantity : 1,
       });
       setActiveTx(res.transaction);
       if (res.tickets?.length) setIssuedTickets(res.tickets);
@@ -209,11 +286,36 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
 
   const { organization: org, campaigns, recentContributors, stats } = data;
   const orgShareUrl = `${window.location.origin}/c/${encodeURIComponent(org.slug)}`;
-  const showExpenses = Boolean(org.showPublicExpenses && stats.totalExpensesKes !== undefined);
+  const showPublicTotals = Boolean(org.showPublicTotals && stats.totalRaisedKes !== undefined);
+  const showExpenses = Boolean(showPublicTotals && org.showPublicExpenses && stats.totalExpensesKes !== undefined);
   const isOrgLive = org.isLive !== false && Boolean(org.destination.shortCode.trim());
+  const isTrialExpired = org.pausedReason === 'trial_expired';
+  const brandHex = normalizeBrandHex(org.brandColor);
+  const brandCtaText = getContrastTextColor(brandHex);
+  const heroGradient = buildBrandHeroGradient(brandHex);
+  const linkStyle = org.linkStyle || 'classic';
+
+  const destLabel = org.destination.shortCode.trim()
+    ? `${org.destination.type === 'paybill' ? 'Paybill' : 'Till'} ${org.destination.shortCode}${
+        org.destination.accountNumber ? ` · Acc: ${org.destination.accountNumber}` : ''
+      }`
+    : 'Payout destination pending';
+
+  const ticketTotals = campaigns.reduce(
+    (acc, c) => {
+      const cap = c.ticketCapacity || 0;
+      const left = computeSeatsLeft(c);
+      if (c.itemType === 'ticket' && cap > 0 && left !== null) {
+        acc.cap += cap;
+        acc.left += left;
+      }
+      return acc;
+    },
+    { cap: 0, left: 0 }
+  );
 
   return (
-    <main ref={mainRef} className="max-w-6xl mx-auto px-5 sm:px-8 py-8 lg:py-12">
+    <main className="max-w-6xl mx-auto px-5 sm:px-8 py-8 lg:py-12">
       <button
         type="button"
         onClick={() => onNavigate({ name: 'home' })}
@@ -229,109 +331,169 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
           className="mb-6 rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-3.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
         >
           <span>
-            <strong>Setup Preview Mode:</strong> This page is still being configured. Live M-Pesa payments are disabled until the owner finishes Setup and activates a FundTracka plan.
+            {isTrialExpired ? (
+              <>
+                <strong>Payments paused:</strong> This page&apos;s free trial has ended. The organizer needs to activate a FundTracka plan to re-enable M-Pesa checkout and ticket sales.
+              </>
+            ) : (
+              <>
+                <strong>Setup preview:</strong> This page is still being configured. Live M-Pesa payments are disabled until the organizer links their Till or Paybill.
+              </>
+            )}
           </span>
           <button
             type="button"
             onClick={() => onNavigate({ name: 'dashboard' })}
             className="shrink-0 px-3.5 py-1.5 rounded-xl bg-amber-900 dark:bg-amber-300 text-white dark:text-[#0B1026] text-xs font-semibold cursor-pointer w-fit"
           >
-            Go to Setup
+            {isTrialExpired ? 'Organizer sign in' : 'Go to Setup'}
           </button>
         </div>
       )}
 
-      {/* Org Header Banner */}
-      <section className="animate-ft-rise bg-gradient-to-br from-[#0B1026] via-[#132049] to-[#0D3B46] text-white rounded-3xl p-5 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6 shadow-xl overflow-hidden">
-        <div className="max-w-2xl min-w-0">
-          <div className="flex items-start gap-3.5 sm:gap-4">
-            {org.logoUrl && (
-              <img
-                src={org.logoUrl}
-                alt={`${org.name} logo`}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white object-contain p-1.5 shrink-0 shadow-md"
-              />
-            )}
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-[#2DD4BF] mb-1.5 break-words">
-                {org.destination.shortCode.trim()
-                  ? `${org.destination.type.toUpperCase()} ${org.destination.shortCode}${org.destination.accountNumber ? ` · Acc: ${org.destination.accountNumber}` : ''}`
-                  : 'Setup Preview · Payout destination pending'}
-              </p>
-              <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight break-words">
-                {org.name}
-              </h1>
+      {/* Customizable Org Header Banner */}
+      <section
+        className={`relative animate-ft-rise text-white rounded-3xl shadow-xl overflow-hidden ${
+          linkStyle === 'minimal' ? 'p-5 sm:p-6' : 'p-6 sm:p-9'
+        }`}
+        style={{ background: heroGradient }}
+      >
+        {org.heroImageUrl && linkStyle !== 'minimal' && (
+          <>
+            <img
+              src={org.heroImageUrl}
+              alt=""
+              className="absolute inset-0 w-full h-full object-cover opacity-35"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#070B19]/90 via-[#070B19]/65 to-[#070B19]/35" />
+          </>
+        )}
+
+        <div
+          className={`relative flex gap-6 ${
+            linkStyle === 'spotlight'
+              ? 'flex-col items-center text-center'
+              : 'flex-col lg:flex-row lg:items-end justify-between'
+          }`}
+        >
+          <div className={linkStyle === 'spotlight' ? 'max-w-2xl' : 'max-w-2xl min-w-0'}>
+            <div
+              className={`flex gap-3.5 sm:gap-4 ${
+                linkStyle === 'spotlight' ? 'flex-col items-center' : 'items-start'
+              }`}
+            >
+              {org.logoUrl && (
+                <img
+                  src={org.logoUrl}
+                  alt={`${org.name} logo`}
+                  className={`rounded-2xl bg-white object-contain p-1.5 shrink-0 shadow-md ${
+                    linkStyle === 'spotlight' ? 'w-16 h-16 sm:w-20 sm:h-20' : 'w-14 h-14 sm:w-16 sm:h-16'
+                  }`}
+                />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white/85 mb-1 break-words">{destLabel}</p>
+                <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight break-words">
+                  {org.name}
+                </h1>
+              </div>
+            </div>
+            <p className="mt-2.5 text-sm sm:text-base text-white/85 leading-relaxed break-words">
+              {org.description || org.tagline}
+            </p>
+            <div
+              className={`mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-white/80 ${
+                linkStyle === 'spotlight' ? 'justify-center' : ''
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 shrink-0 text-white/90" />
+                {org.location}
+              </span>
+              <span className="hidden sm:inline">·</span>
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-white/90" />
+                Direct M-Pesa STK checkout
+              </span>
             </div>
           </div>
-          <p className="mt-2.5 text-sm sm:text-base text-white/80 leading-relaxed break-words">
-            {org.description}
-          </p>
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-white/75">
-            <span className="inline-flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-[#2DD4BF] shrink-0" />
-              {org.location}
-            </span>
-            <span className="hidden sm:inline">·</span>
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#2DD4BF] shrink-0" />
-              Verified page
-            </span>
-          </div>
-        </div>
 
-        <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-4 shrink-0">
-          <div className="text-left lg:text-right">
-            <p className="text-xs text-white/70">Total verified</p>
-            <p className="font-mono-num text-2xl sm:text-3xl font-bold text-[#2DD4BF]">
-              {formatKes(stats.totalRaisedKes)}
-            </p>
-            <p className="text-xs text-white/70 font-mono-num mt-0.5">
-              {stats.totalContributors} verified payments
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setQrCampaign(null)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-[#0B1026] hover:bg-slate-100 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm"
+          <div
+            className={`flex shrink-0 gap-4 ${
+              linkStyle === 'spotlight'
+                ? 'flex-col sm:flex-row items-center'
+                : 'flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end'
+            }`}
           >
-            <QrCode className="w-4 h-4 text-[#2563EB] shrink-0" />
-            Share QR Poster
-          </button>
+            {showPublicTotals ? (
+              <div className={linkStyle === 'spotlight' ? 'text-center' : 'text-left lg:text-right'}>
+                <p className="text-xs text-white/75">Total verified</p>
+                <p className="font-mono-num text-2xl sm:text-3xl font-bold text-[#2DD4BF]">
+                  {formatKes(stats.totalRaisedKes ?? 0)}
+                </p>
+                <p className="text-xs text-white/75 font-mono-num mt-0.5">
+                  {stats.totalContributors} verified payments
+                </p>
+              </div>
+            ) : (
+              <div className={linkStyle === 'spotlight' ? 'text-center' : 'text-left lg:text-right'}>
+                <p className="text-xs text-white/75">Instant confirmation</p>
+                <p className="font-display text-lg font-bold text-white">
+                  Click &amp; pay via M-Pesa
+                </p>
+                {ticketTotals.cap > 0 && (
+                  <p className="text-xs text-white/90 font-mono-num mt-0.5">
+                    {ticketTotals.left === 0
+                      ? 'All event passes sold out'
+                      : `${ticketTotals.left} of ${ticketTotals.cap} tickets remaining`}
+                  </p>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setQrCampaign(null)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-[#0B1026] hover:bg-slate-100 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-sm"
+            >
+              <QrCode className="w-4 h-4 shrink-0" style={{ color: brandHex }} />
+              Share QR Poster
+            </button>
+          </div>
         </div>
       </section>
 
-      {/* Optional Public Transparency Summary (when leader enables it) */}
+      {/* Optional Public Transparency Summary (ONLY when organizer explicitly turns on public totals & expenses) */}
       {showExpenses && (
         <section className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div data-reveal="card" data-reveal-delay="1" className="ft-snap-card rounded-2xl p-5 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Total Raised</p>
+          <div className="rounded-2xl p-5 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Total raised</p>
             <p className="font-mono-num text-2xl font-bold text-[#0D9488] dark:text-[#2DD4BF] mt-1">
-              {formatKes(stats.totalRaisedKes)}
+              {formatKes(stats.totalRaisedKes ?? 0)}
             </p>
           </div>
-          <div data-reveal="card" data-reveal-delay="2" className="ft-snap-card rounded-2xl p-5 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Logged Expenses</p>
+          <div className="rounded-2xl p-5 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Logged expenses</p>
             <p className="font-mono-num text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">
               {formatKes(stats.totalExpensesKes || 0)}
             </p>
           </div>
-          <div data-reveal="card" data-reveal-delay="3" className="ft-snap-card rounded-2xl p-5 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800">
+          <div className="rounded-2xl p-5 bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800">
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Wallet className="w-3.5 h-3.5 text-[#2563EB]" />
-              Net Remaining
+              <Wallet className="w-3.5 h-3.5" style={{ color: brandHex }} />
+              Net remaining
             </p>
             <p className="font-mono-num text-2xl font-bold text-[#0B1026] dark:text-white mt-1">
-              {formatKes(stats.netBalanceKes ?? stats.totalRaisedKes - (stats.totalExpensesKes || 0))}
+              {formatKes(stats.netBalanceKes ?? (stats.totalRaisedKes ?? 0) - (stats.totalExpensesKes || 0))}
             </p>
           </div>
         </section>
       )}
 
-      {/* Campaign Cards & Transparency Feed */}
+      {/* Payment Items / Event Tickets + Checkout Info */}
       <div className="mt-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-8 min-w-0 space-y-6">
+        <div className={linkStyle === 'minimal' ? 'lg:col-span-8 min-w-0 space-y-4' : 'lg:col-span-8 min-w-0 space-y-6'}>
           <h2 className="font-display text-2xl font-bold text-[#0B1026] dark:text-white break-words">
-            Active projects &amp; payment items
+            {campaigns.some((c) => c.itemType === 'ticket') ? 'Available tickets & payment links' : 'Available payment items'}
           </h2>
 
           {campaigns.length === 0 ? (
@@ -339,235 +501,431 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
               <p className="text-sm text-slate-500 dark:text-slate-400">No published items yet.</p>
             </div>
           ) : (
-            campaigns.map((camp, idx) => {
-              const pct =
-                camp.goalAmountKes > 0
-                  ? Math.min(100, Math.round((camp.raisedAmountKes / camp.goalAmountKes) * 100))
-                  : 0;
-              const isTicket = camp.itemType === 'ticket';
-              const isFree = isTicket && camp.unitAmountKes === 0;
-              const seatsLeft =
-                isTicket && camp.ticketCapacity
-                  ? Math.max(0, camp.ticketCapacity - (camp.ticketsSold || 0))
-                  : null;
-              const soldOut = seatsLeft === 0;
+            <div
+              className={
+                linkStyle === 'spotlight' && campaigns.length > 1
+                  ? 'grid grid-cols-1 md:grid-cols-2 gap-6'
+                  : 'space-y-5'
+              }
+            >
+              {campaigns.map((camp) => {
+                const pct =
+                  camp.goalAmountKes > 0
+                    ? Math.min(100, Math.round((camp.raisedAmountKes / camp.goalAmountKes) * 100))
+                    : 0;
+                const isTicket = camp.itemType === 'ticket';
+                const isFree = isTicket && camp.unitAmountKes === 0;
+                const seatsLeft = computeSeatsLeft(camp);
+                const cap = camp.ticketCapacity || 0;
+                const soldOut = seatsLeft === 0;
+                const availPct =
+                  seatsLeft !== null && cap > 0
+                    ? Math.max(0, Math.min(100, Math.round((seatsLeft / cap) * 100)))
+                    : 0;
 
-              const campImages = Array.from(
-                new Set(
-                  (camp.imageUrls && camp.imageUrls.length > 0 ? camp.imageUrls : [camp.imageUrl])
-                    .map((u) => String(u || '').trim())
-                    .filter(Boolean)
-                )
-              ).slice(0, 3);
-              const activeImgIdx = Math.min(activeImageByCamp[camp.id] || 0, Math.max(0, campImages.length - 1));
-              const activeImgUrl = campImages[activeImgIdx] || camp.imageUrl;
-              const fullDesc = camp.description?.trim();
-              const isExpanded = Boolean(expandedDescByCamp[camp.id]);
+                const campImages = Array.from(
+                  new Set(
+                    (camp.imageUrls && camp.imageUrls.length > 0 ? camp.imageUrls : [camp.imageUrl])
+                      .map((u) => String(u || '').trim())
+                      .filter(Boolean)
+                  )
+                ).slice(0, 3);
+                const activeImgIdx = Math.min(activeImageByCamp[camp.id] || 0, Math.max(0, campImages.length - 1));
+                const activeImgUrl = campImages[activeImgIdx] || camp.imageUrl;
+                const fullDesc = camp.description?.trim();
+                const isExpanded = Boolean(expandedDescByCamp[camp.id]);
 
-              return (
-                <article
-                  key={camp.id}
-                  data-reveal="card"
-                  data-reveal-delay={((idx % 3) + 1) as 1 | 2 | 3}
-                  className="ft-snap-card bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden grid grid-cols-1 sm:grid-cols-12 items-stretch shadow-xs hover:border-[#2563EB]/40 min-w-0"
-                >
-                  <div className="sm:col-span-5 min-w-0 bg-slate-100 dark:bg-slate-800 flex flex-col">
-                    <div className="relative flex-1 min-h-[13rem] sm:min-h-[15rem] overflow-hidden">
+                if (linkStyle === 'minimal') {
+                  return (
+                    <article
+                      key={camp.id}
+                      className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4 shadow-xs"
+                    >
                       <img
                         src={activeImgUrl}
-                        alt={`${camp.title} photo ${activeImgIdx + 1}`}
+                        alt={camp.title}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="w-full sm:w-24 h-40 sm:h-24 rounded-xl object-cover shrink-0 bg-slate-100 dark:bg-slate-800"
                       />
-                      {campImages.length > 1 && (
-                        <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-lg bg-[#070B19]/75 text-white text-[10px] font-bold font-mono-num">
-                          {activeImgIdx + 1} / {campImages.length}
-                        </span>
-                      )}
-                    </div>
-                    {campImages.length > 1 && (
-                      <div className="grid grid-cols-3 gap-1.5 p-2 bg-slate-50 dark:bg-[#0B1122] border-t border-slate-200 dark:border-slate-800">
-                        {campImages.map((imgUrl, imgIdx) => (
-                          <button
-                            key={`${camp.id}-thumb-${imgIdx}`}
-                            type="button"
-                            aria-label={`View photo ${imgIdx + 1} of ${camp.title}`}
-                            onClick={() =>
-                              setActiveImageByCamp((prev) => ({ ...prev, [camp.id]: imgIdx }))
-                            }
-                            className={`h-12 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
-                              imgIdx === activeImgIdx
-                                ? 'border-[#2563EB] opacity-100'
-                                : 'border-transparent opacity-65 hover:opacity-100'
-                            }`}
-                          >
-                            <img
-                              src={imgUrl}
-                              alt=""
-                              className="w-full h-full object-cover"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="sm:col-span-7 min-w-0 p-5 sm:p-6 flex flex-col">
-                    <p className="text-xs font-bold text-[#2563EB] dark:text-[#60A5FA] break-words">
-                      {camp.categoryLabel} ·{' '}
-                      {isFree
-                        ? 'Free RSVP Pass'
-                        : camp.pricingMode === 'fixed'
-                        ? formatKes(camp.unitAmountKes)
-                        : 'Flexible amount'}
-                      {isTicket ? ' · Single-Use QR Ticket' : ''}
-                    </p>
-                    <h3 className="font-display text-xl font-bold text-[#0B1026] dark:text-white mt-1 break-words">
-                      {camp.title}
-                    </h3>
-                    <div className="mt-1.5 flex-1 space-y-1.5">
-                      {camp.summary && (
-                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
-                          {camp.summary}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-xs font-bold" style={{ color: brandHex }}>
+                          {camp.categoryLabel} ·{' '}
+                          {isFree
+                            ? 'Free RSVP Pass'
+                            : camp.pricingMode === 'fixed'
+                            ? formatKes(camp.unitAmountKes)
+                            : 'Flexible amount'}
                         </p>
-                      )}
-                      {fullDesc && fullDesc !== camp.summary?.trim() && (
-                        <div>
-                          <p
-                            className={`text-xs text-slate-500 dark:text-slate-400 leading-relaxed whitespace-pre-line break-words ${
-                              isExpanded ? '' : 'line-clamp-2'
-                            }`}
-                          >
-                            {fullDesc}
-                          </p>
-                          {fullDesc.length > 110 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedDescByCamp((prev) => ({
-                                  ...prev,
-                                  [camp.id]: !prev[camp.id],
-                                }))
-                              }
-                              className="mt-1 text-[11px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
-                            >
-                              {isExpanded ? 'Show less' : 'Read full details'}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {(isTicket || (camp.unitsList && camp.unitsList.length > 0)) && (
-                      <div className="mt-3 text-xs text-slate-500 dark:text-slate-400 space-y-1">
-                        {isTicket && (camp.eventDateIso || camp.eventVenue) && (
-                          <p className="flex items-start gap-1.5 font-medium text-[#0B1026] dark:text-slate-200">
-                            <Calendar className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
-                            <span className="break-words leading-snug">
-                              {camp.eventDateIso ? new Date(camp.eventDateIso).toLocaleDateString('en-KE', { month: 'short', day: 'numeric', year: 'numeric' }) : ''}
+                        <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white break-words">
+                          {camp.title}
+                        </h3>
+                        {camp.summary && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{camp.summary}</p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-0.5">
+                          {isTicket && (camp.eventDateIso || camp.eventVenue) && (
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5 shrink-0" style={{ color: brandHex }} />
+                              {camp.eventDateIso
+                                ? new Date(camp.eventDateIso).toLocaleDateString('en-KE', {
+                                    month: 'short',
+                                    day: 'numeric',
+                                  })
+                                : ''}
                               {camp.eventDateIso && camp.eventVenue ? ' · ' : ''}
                               {camp.eventVenue || ''}
                             </span>
-                          </p>
-                        )}
-                        {seatsLeft !== null && (
-                          <p className="font-mono-num">
-                            {camp.ticketsSold || 0} sold · {soldOut ? 'Sold out' : `${seatsLeft} passes remaining`}
-                          </p>
-                        )}
-                        {camp.unitsList && camp.unitsList.length > 0 && (
-                          <p className="font-mono-num text-[#2563EB] dark:text-[#60A5FA] break-words">
-                            {camp.unitsList.length} house/unit doors pre-loaded for instant selection
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    {camp.goalAmountKes > 0 && (
-                      <div className="mt-4">
-                        <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-xs mb-1.5 font-mono-num">
-                          <span className="font-semibold text-[#0B1026] dark:text-white">
-                            {formatKes(camp.raisedAmountKes)} raised
-                          </span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            {pct}% of {formatKes(camp.goalAmountKes)}
-                          </span>
-                        </div>
-                        <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0D9488] transition-all duration-500"
-                            style={{ width: `${pct}%` }}
-                          />
+                          )}
+                          {seatsLeft !== null && (
+                            <span
+                              className={`font-mono-num font-semibold ${
+                                soldOut ? 'text-red-600 dark:text-red-400' : 'text-[#0B1026] dark:text-slate-200'
+                              }`}
+                            >
+                              {soldOut ? 'Sold out' : `${seatsLeft} of ${cap} tickets remaining`}
+                            </span>
+                          )}
                         </div>
                       </div>
-                    )}
-
-                    <div className="mt-5 flex items-center gap-2.5 sm:gap-3 min-w-0">
-                      <button
-                        type="button"
-                        disabled={soldOut || !isOrgLive}
-                        onClick={() => openCheckout(camp)}
-                        className="flex-1 min-w-0 inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer text-center"
-                      >
-                        {isTicket ? <Ticket className="w-4 h-4 shrink-0" /> : <Smartphone className="w-4 h-4 shrink-0" />}
-                        <span className="leading-tight">
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={soldOut || !isOrgLive}
+                          onClick={() => openCheckout(camp)}
+                          className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl disabled:opacity-50 text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                          style={{ backgroundColor: brandHex, color: brandCtaText }}
+                        >
+                          {isTicket ? <Ticket className="w-4 h-4 shrink-0" /> : <Smartphone className="w-4 h-4 shrink-0" />}
                           {!isOrgLive
-                            ? 'Setup Preview Only'
+                            ? isTrialExpired
+                              ? 'Paused'
+                              : 'Preview'
                             : soldOut
                             ? 'Sold Out'
                             : isFree
-                            ? 'Get Free RSVP Pass'
+                            ? 'Claim Pass'
                             : isTicket
-                            ? 'Buy QR Ticket'
-                            : 'Pay via M-Pesa'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setQrCampaign(camp)}
-                        aria-label={`QR code for ${camp.title}`}
-                        className="shrink-0 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[#0B1026] dark:text-white cursor-pointer"
+                            ? 'Buy Ticket'
+                            : 'Pay M-Pesa'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQrCampaign(camp)}
+                          aria-label={`QR code for ${camp.title}`}
+                          className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[#0B1026] dark:text-white cursor-pointer"
+                        >
+                          <QrCode className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }
+
+                const isSpotlightGrid = linkStyle === 'spotlight' && campaigns.length > 1;
+
+                return (
+                  <article
+                    key={camp.id}
+                    className={`bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-xs min-w-0 ${
+                      isSpotlightGrid ? 'flex flex-col' : 'grid grid-cols-1 sm:grid-cols-12 items-stretch'
+                    }`}
+                  >
+                    <div
+                      className={`${
+                        isSpotlightGrid ? 'w-full' : 'sm:col-span-5'
+                      } min-w-0 bg-slate-100 dark:bg-slate-800 flex flex-col`}
+                    >
+                      <div
+                        className={`relative overflow-hidden ${
+                          isSpotlightGrid ? 'h-52' : 'flex-1 min-h-[13rem] sm:min-h-[15rem]'
+                        }`}
                       >
-                        <QrCode className="w-4 h-4" />
-                      </button>
+                        <img
+                          src={activeImgUrl}
+                          alt={`${camp.title} photo ${activeImgIdx + 1}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                        {seatsLeft !== null && (
+                          <span
+                            className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg text-[11px] font-mono-num font-bold shadow-sm"
+                            style={{
+                              backgroundColor: hexToRgba('#070B19', 0.84),
+                              color: soldOut ? '#FCA5A5' : '#FFFFFF',
+                            }}
+                          >
+                            {soldOut ? 'Sold Out' : `${seatsLeft} of ${cap} tickets left`}
+                          </span>
+                        )}
+                        {campImages.length > 1 && (
+                          <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-lg bg-[#070B19]/75 text-white text-[10px] font-bold font-mono-num">
+                            {activeImgIdx + 1} / {campImages.length}
+                          </span>
+                        )}
+                      </div>
+                      {campImages.length > 1 && (
+                        <div className="grid grid-cols-3 gap-1.5 p-2 bg-slate-50 dark:bg-[#0B1122] border-t border-slate-200 dark:border-slate-800">
+                          {campImages.map((imgUrl, imgIdx) => (
+                            <button
+                              key={`${camp.id}-thumb-${imgIdx}`}
+                              type="button"
+                              aria-label={`View photo ${imgIdx + 1} of ${camp.title}`}
+                              onClick={() =>
+                                setActiveImageByCamp((prev) => ({ ...prev, [camp.id]: imgIdx }))
+                              }
+                              className={`h-12 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
+                                imgIdx === activeImgIdx
+                                  ? 'opacity-100'
+                                  : 'border-transparent opacity-65 hover:opacity-100'
+                              }`}
+                              style={imgIdx === activeImgIdx ? { borderColor: brandHex } : undefined}
+                            >
+                              <img
+                                src={imgUrl}
+                                alt=""
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </article>
-              );
-            })
+                    <div
+                      className={`${
+                        isSpotlightGrid ? 'flex-1' : 'sm:col-span-7'
+                      } min-w-0 p-5 sm:p-6 flex flex-col`}
+                    >
+                      <p className="text-xs font-bold break-words" style={{ color: brandHex }}>
+                        {camp.categoryLabel} ·{' '}
+                        {isFree
+                          ? 'Free RSVP Pass'
+                          : camp.pricingMode === 'fixed'
+                          ? formatKes(camp.unitAmountKes)
+                          : 'Flexible amount'}
+                        {isTicket ? ' · Single-Use QR Ticket' : ''}
+                      </p>
+                      <h3 className="font-display text-xl font-bold text-[#0B1026] dark:text-white mt-1 break-words">
+                        {camp.title}
+                      </h3>
+                      <div className="mt-1.5 flex-1 space-y-1.5">
+                        {camp.summary && (
+                          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                            {camp.summary}
+                          </p>
+                        )}
+                        {fullDesc && fullDesc !== camp.summary?.trim() && (
+                          <div>
+                            <p
+                              className={`text-xs text-slate-500 dark:text-slate-400 leading-relaxed whitespace-pre-line break-words ${
+                                isExpanded ? '' : 'line-clamp-2'
+                              }`}
+                            >
+                              {fullDesc}
+                            </p>
+                            {fullDesc.length > 110 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDescByCamp((prev) => ({
+                                    ...prev,
+                                    [camp.id]: !prev[camp.id],
+                                  }))
+                                }
+                                className="mt-1 text-[11px] font-semibold hover:underline cursor-pointer"
+                                style={{ color: brandHex }}
+                              >
+                                {isExpanded ? 'Show less' : 'Read full details'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {(isTicket || (camp.unitsList && camp.unitsList.length > 0)) && (
+                        <div className="mt-3 text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                          {isTicket && (camp.eventDateIso || camp.eventVenue) && (
+                            <p className="flex items-start gap-1.5 font-medium text-[#0B1026] dark:text-slate-200">
+                              <Calendar className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: brandHex }} />
+                              <span className="break-words leading-snug">
+                                {camp.eventDateIso
+                                  ? new Date(camp.eventDateIso).toLocaleDateString('en-KE', {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      year: 'numeric',
+                                    })
+                                  : ''}
+                                {camp.eventDateIso && camp.eventVenue ? ' · ' : ''}
+                                {camp.eventVenue || ''}
+                              </span>
+                            </p>
+                          )}
+                          {seatsLeft !== null && cap > 0 && (
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between font-mono-num">
+                                <span
+                                  className={`font-semibold ${
+                                    soldOut
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : 'text-[#0B1026] dark:text-slate-200'
+                                  }`}
+                                >
+                                  {soldOut ? 'Sold out' : `${seatsLeft} of ${cap} tickets remaining`}
+                                </span>
+                                <span className="text-slate-400 dark:text-slate-500">
+                                  {camp.ticketsSold || 0} sold
+                                </span>
+                              </div>
+                              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all duration-500"
+                                  style={{ width: `${availPct}%`, backgroundColor: brandHex }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                          {camp.unitsList && camp.unitsList.length > 0 && (
+                            <p className="font-mono-num break-words" style={{ color: brandHex }}>
+                              {camp.unitsList.length} house/unit doors ready for instant selection
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {showPublicTotals && camp.goalAmountKes > 0 && (
+                        <div className="mt-4">
+                          <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-xs mb-1.5 font-mono-num">
+                            <span className="font-semibold text-[#0B1026] dark:text-white">
+                              {formatKes(camp.raisedAmountKes)} raised
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {pct}% of {formatKes(camp.goalAmountKes)}
+                            </span>
+                          </div>
+                          <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all duration-500"
+                              style={{ width: `${pct}%`, backgroundColor: brandHex }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="mt-5 flex items-center gap-2.5 sm:gap-3 min-w-0">
+                        <button
+                          type="button"
+                          disabled={soldOut || !isOrgLive}
+                          onClick={() => openCheckout(camp)}
+                          className="flex-1 min-w-0 inline-flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 rounded-xl disabled:opacity-50 text-xs sm:text-sm font-semibold transition-opacity hover:opacity-95 cursor-pointer text-center"
+                          style={{ backgroundColor: brandHex, color: brandCtaText }}
+                        >
+                          {isTicket ? <Ticket className="w-4 h-4 shrink-0" /> : <Smartphone className="w-4 h-4 shrink-0" />}
+                          <span className="leading-tight">
+                            {!isOrgLive
+                              ? isTrialExpired
+                                ? 'Payments Paused'
+                                : 'Setup Preview Only'
+                              : soldOut
+                              ? 'Sold Out'
+                              : isFree
+                              ? 'Get Free RSVP Pass'
+                              : isTicket
+                              ? 'Buy QR Ticket'
+                              : 'Pay via M-Pesa'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQrCampaign(camp)}
+                          aria-label={`QR code for ${camp.title}`}
+                          className="shrink-0 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[#0B1026] dark:text-white cursor-pointer"
+                        >
+                          <QrCode className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
           )}
         </div>
 
-        {/* Public Accountability Feed */}
-        <aside data-reveal="right" data-reveal-delay="1" className="lg:col-span-4 min-w-0 space-y-5">
-          <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 min-w-0">
-            <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white">
-              Recent verified payments
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
-              Live payment log for {org.destination.accountName}.
-            </p>
-            <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800">
-              {recentContributors.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400 py-4">Be the first to pay.</p>
-              ) : (
-                recentContributors.slice(0, 8).map((c) => (
-                  <div key={c.id} className="py-3 flex items-start justify-between gap-3 text-sm min-w-0">
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold text-[#0B1026] dark:text-white break-words leading-snug">
-                        {c.payerName}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 break-words leading-snug mt-0.5">
-                        {c.unitRef ? `${c.unitRef} · ` : ''}
-                        {c.campaignTitle}
+        {/* Sidebar: Public feed ONLY when organizer opts in; otherwise clean 3-step checkout guide */}
+        <aside className="lg:col-span-4 min-w-0 space-y-5">
+          {showPublicTotals ? (
+            <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 min-w-0">
+              <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white">
+                Recent verified payments
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+                Live payment log for {org.destination.accountName}.
+              </p>
+              <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800">
+                {recentContributors.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-4">Be the first to pay.</p>
+                ) : (
+                  recentContributors.slice(0, 8).map((c) => (
+                    <div key={c.id} className="py-3 flex items-start justify-between gap-3 text-sm min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-[#0B1026] dark:text-white break-words leading-snug">
+                          {c.payerName}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 break-words leading-snug mt-0.5">
+                          {c.unitRef ? `${c.unitRef} · ` : ''}
+                          {c.campaignTitle}
+                        </p>
+                      </div>
+                      <p className="font-mono-num text-xs font-semibold shrink-0 whitespace-nowrap pt-0.5" style={{ color: brandHex }}>
+                        {formatKes(c.amountKes)}
                       </p>
                     </div>
-                    <p className="font-mono-num text-xs font-semibold text-[#0D9488] dark:text-[#2DD4BF] shrink-0 whitespace-nowrap pt-0.5">
-                      {formatKes(c.amountKes)}
-                    </p>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
             </div>
+          ) : (
+            <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4 min-w-0">
+              <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white">
+                How to pay in seconds
+              </h3>
+              <ol className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
+                <li className="flex items-start gap-2.5">
+                  <span className="font-mono-num text-xs font-bold mt-0.5" style={{ color: brandHex }}>1.</span>
+                  <span>Pick an item or event ticket and enter your M-Pesa phone number.</span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="font-mono-num text-xs font-bold mt-0.5" style={{ color: brandHex }}>2.</span>
+                  <span>Approve the M-Pesa PIN prompt straight to {org.name}&apos;s own Till or Paybill.</span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="font-mono-num text-xs font-bold mt-0.5" style={{ color: brandHex }}>3.</span>
+                  <span>Receive your verified receipt or single-use QR ticket immediately.</span>
+                </li>
+              </ol>
+              <button
+                type="button"
+                onClick={() => setQrCampaign(null)}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-[#0B1026] dark:text-white cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" style={{ color: brandHex }} />
+                Download shareable QR poster
+              </button>
+            </div>
+          )}
+
+          {/* Branded Powered-by Strip */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-[#0F1629]/80 px-4 py-3.5 flex items-center justify-between gap-3 text-xs">
+            <span className="text-slate-500 dark:text-slate-400">
+              Want a direct M-Pesa link like this?
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate({ name: 'onboarding' })}
+              className="font-semibold hover:underline cursor-pointer shrink-0"
+              style={{ color: brandHex }}
+            >
+              Start 7-day trial →
+            </button>
           </div>
         </aside>
       </div>
@@ -593,9 +951,12 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
             onClick={(e) => e.stopPropagation()}
             className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 rounded-3xl max-w-md w-full min-w-0 max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden animate-ft-rise shadow-2xl my-auto"
           >
-            <div className="shrink-0 px-5 sm:px-6 py-4 bg-gradient-to-r from-[#2563EB] to-[#0D9488] text-white flex items-start justify-between gap-3">
+            <div
+              className="shrink-0 px-5 sm:px-6 py-4 text-white flex items-start justify-between gap-3"
+              style={{ background: heroGradient }}
+            >
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-blue-100">
+                <p className="text-xs font-semibold text-white/80">
                   {activeTx?.status === 'paid'
                     ? issuedTickets.length > 0
                       ? 'Official QR Ticket Receipt'
@@ -633,6 +994,11 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                             ? 'Free single-use QR pass'
                             : `${formatKes(checkoutCampaign.unitAmountKes)} each · 1 QR per guest`}
                         </p>
+                        {checkoutSeatsLeft !== null && checkoutCampaign.ticketCapacity && (
+                          <p className="font-mono-num text-[11px] font-semibold mt-0.5" style={{ color: brandHex }}>
+                            {checkoutSeatsLeft} of {checkoutCampaign.ticketCapacity} tickets remaining
+                          </p>
+                        )}
                       </div>
                       <div className="inline-flex items-center gap-2">
                         <button
@@ -643,12 +1009,13 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                           −
                         </button>
                         <span className="font-mono-num text-sm font-bold w-6 text-center text-[#0B1026] dark:text-white">
-                          {quantity}
+                          {safeQuantity}
                         </span>
                         <button
                           type="button"
-                          onClick={() => setQuantity((q) => Math.min(10, q + 1))}
-                          className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] font-bold text-sm cursor-pointer"
+                          disabled={safeQuantity >= maxTicketQty}
+                          onClick={() => setQuantity((q) => Math.min(maxTicketQty, q + 1))}
+                          className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] disabled:opacity-45 font-bold text-sm cursor-pointer"
                         >
                           +
                         </button>
@@ -667,9 +1034,14 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                             onClick={() => setAmountKes(amt)}
                             className={`px-3 py-1.5 rounded-lg text-xs font-mono-num font-semibold border transition-colors cursor-pointer ${
                               amountKes === amt
-                                ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                                ? ''
                                 : 'bg-[#F7F8FC] dark:bg-[#0B1122] text-[#0B1026] dark:text-slate-200 border-slate-200 dark:border-slate-700'
                             }`}
+                            style={
+                              amountKes === amt
+                                ? { backgroundColor: brandHex, borderColor: brandHex, color: brandCtaText }
+                                : undefined
+                            }
                           >
                             {formatKes(amt)}
                           </button>
@@ -705,7 +1077,8 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                         <button
                           type="button"
                           onClick={() => setCustomUnitMode((v) => !v)}
-                          className="text-[11px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                          className="text-[11px] font-semibold hover:underline cursor-pointer"
+                          style={{ color: brandHex }}
                         >
                           {customUnitMode ? 'Pick from list' : 'Other door?'}
                         </button>
@@ -719,9 +1092,14 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                               onClick={() => setUnitRef(u)}
                               className={`px-2.5 py-1.5 rounded-lg text-xs font-mono-num font-semibold border transition-colors cursor-pointer ${
                                 unitRef === u
-                                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                                  ? ''
                                   : 'bg-[#F7F8FC] dark:bg-[#0B1122] text-[#0B1026] dark:text-slate-200 border-slate-200 dark:border-slate-700'
                               }`}
+                              style={
+                                unitRef === u
+                                  ? { backgroundColor: brandHex, borderColor: brandHex, color: brandCtaText }
+                                  : undefined
+                              }
                             >
                               {u}
                             </button>
@@ -792,19 +1170,20 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                   <button
                     type="submit"
                     disabled={stkBusy}
-                    className="w-full py-3 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full py-3 rounded-xl disabled:opacity-60 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-95"
+                    style={{ backgroundColor: brandHex, color: brandCtaText }}
                   >
                     {isTicketCampaign ? <Ticket className="w-4 h-4" /> : <Smartphone className="w-4 h-4" />}
                     {stkBusy
                       ? 'Processing...'
                       : isFreeRsvp
-                      ? `Claim ${quantity} Free QR Pass${quantity > 1 ? 'es' : ''}`
+                      ? `Claim ${safeQuantity} Free QR Pass${safeQuantity > 1 ? 'es' : ''}`
                       : `Pay ${formatKes(totalCheckoutKes)} via M-Pesa`}
                   </button>
                   <p className="text-center text-xs text-slate-500 dark:text-slate-400">
                     {isFreeRsvp
                       ? 'Free RSVP · Zero charges · Instant QR entry pass'
-                      : `${org.destination.type.toUpperCase()} ${org.destination.shortCode}`}
+                      : `${org.destination.type === 'paybill' ? 'Paybill' : 'Till'} ${org.destination.shortCode}`}
                   </p>
                 </form>
               ) : activeTx.status === 'pending' ? (

@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   Campaign,
+  Coupon,
+  CouponDiscountType,
+  CouponEvaluation,
+  CouponScope,
   CrmApiKeySummary,
   EventTicket,
   ExpenseRecord,
@@ -14,7 +18,9 @@ import type {
   PlanType,
   PlatformBillingChannel,
   PlatformSettings,
+  PublicCouponSummary,
   PublicEventListing,
+  PublicLinkStyle,
   PublicOrganization,
   SiteContent,
   TicketScanResult,
@@ -71,6 +77,7 @@ interface DatabaseState {
   walletLedger: WalletLedgerEntry[];
   whatsappLogs: WhatsAppLogEntry[];
   crmApiKeys: StoredCrmKey[];
+  coupons: Coupon[];
 }
 
 const DATA_DIR = process.env.FUNDTRACKA_DATA_DIR
@@ -208,12 +215,14 @@ function buildSeedState(): DatabaseState {
       planType: 'monthly_1200',
       planStatus: 'active',
       brandColor: '#2563EB',
+      linkStyle: 'classic',
       contactPhone: '254712345001',
       contactEmail: 'pastor@gracechapel.ke',
       whatsappEnabled: true,
       whatsappTemplate:
         'Grace Chapel Karen: Thank you {name} for your KES {amount} contribution to {campaign}. M-Pesa Ref: {receipt}. Funds settled directly to {destination}.',
-      showPublicExpenses: true,
+      showPublicExpenses: false,
+      showPublicTotals: false,
       walletBalanceKes: 4850,
       lowBalanceThresholdKes: 500,
       destination: {
@@ -266,22 +275,25 @@ function buildSeedState(): DatabaseState {
       category: 'event',
       tagline: 'Annual scholarship dinner supporting 120 high school students',
       description:
-        'Book individual gala seats, corporate tables, or sponsor a student bursary. Every payment settles straight to the foundation bank account.',
+        'Book individual gala seats, corporate tables, or sponsor a student bursary. Every payment settles straight to the foundation Paybill.',
       location: 'Lavington, Nairobi',
       planType: 'event_800',
       planStatus: 'active',
-      brandColor: '#2563EB',
+      brandColor: '#0D9488',
+      heroImageUrl: '/images/event-gathering.jpg',
+      linkStyle: 'spotlight',
       contactPhone: '254700441122',
       contactEmail: 'events@nairobiimpact.ke',
       whatsappEnabled: true,
       whatsappTemplate:
         'Nairobi Impact Gala: Your KES {amount} booking for {campaign} is confirmed! Ref: {receipt}. Present this receipt at check-in.',
-      showPublicExpenses: true,
+      showPublicExpenses: false,
+      showPublicTotals: false,
       walletBalanceKes: 2910,
       lowBalanceThresholdKes: 400,
       destination: {
         type: 'paybill',
-        providerName: 'Equity Bank Paybill',
+        providerName: 'Safaricom M-Pesa Paybill',
         shortCode: '247247',
         accountNumber: '0840291820',
         accountName: 'Nairobi Impact Foundation',
@@ -508,7 +520,7 @@ function buildSeedState(): DatabaseState {
       itemType: 'collection',
       summary: 'Fund one full term of tuition, textbooks, and boarding support for a scholar.',
       description:
-        'Flexible or full-term pledges directly cover 2027 school fees. 100% of every shilling settles straight into the Nairobi Impact Foundation bank Paybill.',
+        'Flexible or full-term pledges directly cover 2027 school fees. 100% of every shilling settles straight into the Nairobi Impact Foundation official Paybill.',
       imageUrl: '/images/church-project.jpg',
       pricingMode: 'flexible',
       unitAmountKes: 15000,
@@ -693,12 +705,7 @@ function buildSeedState(): DatabaseState {
 
   return {
     settings: {
-      monthlyPlanKes: 1200,
-      eventPlanKes: 800,
-      businessPlanKes: 2900,
-      whatsappUnitFeeKes: 1.5,
-      payheroWhatsappWholesaleKes: 0.6,
-      markupTiers: DEFAULT_MARKUP_TIERS.map((t) => ({ ...t })),
+      ...defaultPlatformSettings(),
       updatedAtMs: now,
     },
     organizations,
@@ -710,6 +717,34 @@ function buildSeedState(): DatabaseState {
     walletLedger,
     whatsappLogs,
     crmApiKeys: [],
+    coupons: [
+      {
+        id: 'cpn_launch7',
+        code: 'LAUNCH20',
+        description: '20% off your first plan payment',
+        discountType: 'percent',
+        value: 20,
+        appliesTo: 'all',
+        maxRedemptions: 200,
+        redemptionCount: 0,
+        active: true,
+        showOnSite: true,
+        createdAtMs: now,
+      },
+      {
+        id: 'cpn_trial7',
+        code: 'PLUS7',
+        description: 'Add 7 extra free trial days',
+        discountType: 'trial_days',
+        value: 7,
+        appliesTo: 'all',
+        maxRedemptions: 100,
+        redemptionCount: 0,
+        active: true,
+        showOnSite: true,
+        createdAtMs: now,
+      },
+    ],
   };
 }
 
@@ -723,6 +758,24 @@ function defaultPlatformSettings(): PlatformSettings {
     businessPlanKes: 2900,
     whatsappUnitFeeKes: 1.5,
     payheroWhatsappWholesaleKes: 0.6,
+    trialEnabled: true,
+    trialDays: 7,
+    promoBannerEnabled: true,
+    promoBannerText:
+      'Launch Offer: Get a 7-day free trial once your Till or Paybill is linked — plus 20% off your first plan.',
+    promoBannerCouponCode: 'LAUNCH20',
+    promoBannerCta: 'Start Free Trial',
+    lifecycleWhatsappEnabled: true,
+    welcomeWhatsappTemplate:
+      'Welcome to FundTracka, {name}! Your workspace "{org}" ({link}) is ready. Next step: connect your M-Pesa Till or Paybill inside Setup to unlock your {trialDays}-day free trial.',
+    trialLiveWhatsappTemplate:
+      'Your FundTracka page "{org}" is now live! Share {link} so customers can click and pay via M-Pesa. Your {trialDays}-day free trial runs until {trialEnd}.',
+    trialReminderWhatsappTemplate:
+      'Heads up {name}: your FundTracka free trial for "{org}" ends on {trialEnd}. Pick a plan inside your dashboard so your payment link {link} stays live without interruption.',
+    trialExpiredWhatsappTemplate:
+      'Your FundTracka free trial for "{org}" has ended and {link} is temporarily paused. Sign in to choose a plan (or apply a coupon) to resume payments right away.',
+    planActivatedWhatsappTemplate:
+      'Thank you {name}! Your {plan} for "{org}" is active. Your payment link {link} is live and ready for M-Pesa payments.',
     markupTiers: DEFAULT_MARKUP_TIERS.map((t) => ({ ...t })),
     updatedAtMs: Date.now(),
   };
@@ -751,6 +804,7 @@ function createEmptyCleanState(preserve?: {
     walletLedger: [],
     whatsappLogs: [],
     crmApiKeys: preserve?.crmApiKeys || [],
+    coupons: [],
   };
 }
 
@@ -766,7 +820,9 @@ function normalizeStateShape(parsed: Partial<DatabaseState>): DatabaseState {
   const defaultSettings = defaultPlatformSettings();
   const orgs = (Array.isArray(parsed.organizations) ? parsed.organizations : []).map((o) => ({
     ...o,
-    showPublicExpenses: o.showPublicExpenses ?? true,
+    linkStyle: (o.linkStyle === 'minimal' || o.linkStyle === 'spotlight' ? o.linkStyle : 'classic') as PublicLinkStyle,
+    showPublicExpenses: Boolean(o.showPublicExpenses),
+    showPublicTotals: Boolean(o.showPublicTotals),
   }));
   const users = (Array.isArray(parsed.users) ? parsed.users : []).map((u) => ({
     ...u,
@@ -776,12 +832,23 @@ function normalizeStateShape(parsed: Partial<DatabaseState>): DatabaseState {
     },
   }));
   const campaigns = Array.isArray(parsed.campaigns) ? parsed.campaigns : [];
+  const coupons = (Array.isArray(parsed.coupons) ? parsed.coupons : []).map((c) => ({
+    ...c,
+    showOnSite: c.showOnSite ?? false,
+  }));
   return {
     operatorPasswordHash: parsed.operatorPasswordHash,
     settings: {
       ...defaultSettings,
       ...(parsed.settings || {}),
       businessPlanKes: parsed.settings?.businessPlanKes ?? 2900,
+      trialEnabled: parsed.settings?.trialEnabled ?? true,
+      trialDays: parsed.settings?.trialDays ?? 7,
+      promoBannerEnabled: parsed.settings?.promoBannerEnabled ?? defaultSettings.promoBannerEnabled,
+      promoBannerText: parsed.settings?.promoBannerText ?? defaultSettings.promoBannerText,
+      promoBannerCouponCode: parsed.settings?.promoBannerCouponCode ?? defaultSettings.promoBannerCouponCode,
+      promoBannerCta: parsed.settings?.promoBannerCta ?? defaultSettings.promoBannerCta,
+      lifecycleWhatsappEnabled: parsed.settings?.lifecycleWhatsappEnabled ?? true,
     },
     organizations: orgs,
     users,
@@ -792,6 +859,7 @@ function normalizeStateShape(parsed: Partial<DatabaseState>): DatabaseState {
     walletLedger: Array.isArray(parsed.walletLedger) ? parsed.walletLedger : [],
     whatsappLogs: Array.isArray(parsed.whatsappLogs) ? parsed.whatsappLogs : [],
     crmApiKeys: Array.isArray(parsed.crmApiKeys) ? parsed.crmApiKeys : [],
+    coupons,
   };
 }
 
@@ -885,8 +953,62 @@ async function persistStateStrict(): Promise<void> {
   persistJsonSnapshotSync(serialized);
 }
 
+export function getOrgLiveState(
+  org: Organization,
+  nowMs = Date.now()
+): {
+  isLive: boolean;
+  trialActive: boolean;
+  trialExpired: boolean;
+  pausedReason?: 'setup' | 'trial_expired' | 'past_due';
+} {
+  const hasDestination = Boolean(org.destination?.shortCode?.trim());
+  if (org.planStatus === 'active') {
+    return {
+      isLive: hasDestination,
+      trialActive: false,
+      trialExpired: false,
+      ...(hasDestination ? {} : { pausedReason: 'setup' as const }),
+    };
+  }
+  if (org.planStatus === 'past_due') {
+    return {
+      isLive: false,
+      trialActive: false,
+      trialExpired: false,
+      pausedReason: 'past_due',
+    };
+  }
+  // Trial plan
+  if (!hasDestination) {
+    return {
+      isLive: false,
+      trialActive: false,
+      trialExpired: Boolean(org.trialEndsAtMs && nowMs > org.trialEndsAtMs),
+      pausedReason: 'setup',
+    };
+  }
+  if (org.trialEndsAtMs && nowMs <= org.trialEndsAtMs) {
+    return {
+      isLive: true,
+      trialActive: true,
+      trialExpired: false,
+    };
+  }
+  return {
+    isLive: false,
+    trialActive: false,
+    trialExpired: Boolean(org.trialEndsAtMs),
+    pausedReason: org.trialEndsAtMs ? 'trial_expired' : 'setup',
+  };
+}
+
+export function isOrgLive(org: Organization, nowMs = Date.now()): boolean {
+  return getOrgLiveState(org, nowMs).isLive;
+}
+
 export function serializePublicOrganization(org: Organization): PublicOrganization {
-  const isLive = org.planStatus === 'active' && Boolean(org.destination?.shortCode?.trim());
+  const live = getOrgLiveState(org);
   return {
     id: org.id,
     name: org.name,
@@ -897,8 +1019,14 @@ export function serializePublicOrganization(org: Organization): PublicOrganizati
     location: org.location,
     brandColor: org.brandColor,
     ...(org.logoUrl ? { logoUrl: org.logoUrl } : {}),
+    ...(org.heroImageUrl ? { heroImageUrl: org.heroImageUrl } : {}),
+    linkStyle: org.linkStyle || 'classic',
     showPublicExpenses: org.showPublicExpenses,
-    isLive,
+    showPublicTotals: Boolean(org.showPublicTotals),
+    isLive: live.isLive,
+    ...(live.pausedReason ? { pausedReason: live.pausedReason } : {}),
+    trialActive: live.trialActive,
+    ...(org.trialEndsAtMs ? { trialEndsAtMs: org.trialEndsAtMs } : {}),
     destination: {
       type: org.destination?.type || 'till',
       providerName: org.destination?.providerName || 'Safaricom M-Pesa',
@@ -963,6 +1091,42 @@ export function updatePlatformSettings(patch: Partial<PlatformSettings>): Platfo
   if (typeof patch.nagatoWebhookUrl === 'string') {
     db.settings.nagatoWebhookUrl = patch.nagatoWebhookUrl.trim().slice(0, 300);
   }
+  if (typeof patch.trialEnabled === 'boolean') {
+    db.settings.trialEnabled = patch.trialEnabled;
+  }
+  if (typeof patch.trialDays === 'number' && Number.isFinite(patch.trialDays)) {
+    db.settings.trialDays = Math.max(0, Math.min(90, Math.round(patch.trialDays)));
+  }
+  if (typeof patch.promoBannerEnabled === 'boolean') {
+    db.settings.promoBannerEnabled = patch.promoBannerEnabled;
+  }
+  if (typeof patch.promoBannerText === 'string') {
+    db.settings.promoBannerText = patch.promoBannerText.trim().slice(0, 220);
+  }
+  if (typeof patch.promoBannerCouponCode === 'string') {
+    db.settings.promoBannerCouponCode = patch.promoBannerCouponCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 24);
+  }
+  if (typeof patch.promoBannerCta === 'string') {
+    db.settings.promoBannerCta = patch.promoBannerCta.trim().slice(0, 50);
+  }
+  if (typeof patch.lifecycleWhatsappEnabled === 'boolean') {
+    db.settings.lifecycleWhatsappEnabled = patch.lifecycleWhatsappEnabled;
+  }
+  for (const key of [
+    'welcomeWhatsappTemplate',
+    'trialLiveWhatsappTemplate',
+    'trialReminderWhatsappTemplate',
+    'trialExpiredWhatsappTemplate',
+    'planActivatedWhatsappTemplate',
+  ] as const) {
+    if (typeof patch[key] === 'string') {
+      db.settings[key] = patch[key].trim().slice(0, 800);
+    }
+  }
   if (patch.siteContent && typeof patch.siteContent === 'object') {
     db.settings.siteContent = sanitizeSiteContentPatch(
       db.settings.siteContent,
@@ -981,6 +1145,11 @@ const SITE_IMAGE_KEYS: ReadonlySet<keyof SiteContent> = new Set([
   'simLandlordImageUrl',
   'simEventImageUrl',
   'simFreelanceImageUrl',
+  'eventSpotlightImageUrl',
+  'qrShowcaseImageUrl',
+  'aboutBannerImageUrl',
+  'guidesBannerImageUrl',
+  'ogShareImageUrl',
 ]);
 
 function isSafeSiteImageUrl(raw: string): boolean {
@@ -1194,12 +1363,14 @@ export function registerOrganizationAndOwner(input: {
     planType: input.planType || 'monthly_1200',
     planStatus: 'trial',
     brandColor: '#2563EB',
+    linkStyle: 'classic',
     contactPhone: input.phone.trim(),
     contactEmail: cleanEmail,
     whatsappEnabled: true,
     whatsappTemplate:
       '{org}: Thank you {name} for your verified KES {amount} payment for {campaign}. M-Pesa Ref: {receipt}. Funds settled directly to {destination}.',
-    showPublicExpenses: true,
+    showPublicExpenses: false,
+    showPublicTotals: false,
     walletBalanceKes: 0,
     lowBalanceThresholdKes: 200,
     destination: dest,
@@ -1255,9 +1426,12 @@ export function updateOrganization(
       | 'location'
       | 'brandColor'
       | 'logoUrl'
+      | 'heroImageUrl'
+      | 'linkStyle'
       | 'whatsappEnabled'
       | 'whatsappTemplate'
       | 'showPublicExpenses'
+      | 'showPublicTotals'
       | 'contactPhone'
       | 'contactEmail'
       | 'lowBalanceThresholdKes'
@@ -1287,7 +1461,23 @@ export function updateOrganization(
     if (/^#[0-9a-fA-F]{3,8}$/.test(color)) org.brandColor = color;
   }
   if (patch.logoUrl !== undefined) {
-    org.logoUrl = String(patch.logoUrl).trim() || undefined;
+    const cleanLogo = String(patch.logoUrl).trim();
+    if (cleanLogo === '') {
+      org.logoUrl = undefined;
+    } else if (isSafeSiteImageUrl(cleanLogo)) {
+      org.logoUrl = cleanLogo.slice(0, 500);
+    }
+  }
+  if (patch.heroImageUrl !== undefined) {
+    const cleanHero = String(patch.heroImageUrl).trim();
+    if (cleanHero === '') {
+      org.heroImageUrl = undefined;
+    } else if (isSafeSiteImageUrl(cleanHero)) {
+      org.heroImageUrl = cleanHero.slice(0, 500);
+    }
+  }
+  if (patch.linkStyle === 'classic' || patch.linkStyle === 'minimal' || patch.linkStyle === 'spotlight') {
+    org.linkStyle = patch.linkStyle;
   }
   if (patch.whatsappEnabled !== undefined) org.whatsappEnabled = Boolean(patch.whatsappEnabled);
   if (patch.whatsappTemplate !== undefined) {
@@ -1295,6 +1485,9 @@ export function updateOrganization(
   }
   if (patch.showPublicExpenses !== undefined) {
     org.showPublicExpenses = Boolean(patch.showPublicExpenses);
+  }
+  if (patch.showPublicTotals !== undefined) {
+    org.showPublicTotals = Boolean(patch.showPublicTotals);
   }
   if (patch.contactPhone !== undefined) org.contactPhone = String(patch.contactPhone).trim().slice(0, 40);
   if (patch.contactEmail !== undefined) org.contactEmail = String(patch.contactEmail).trim().slice(0, 160);
@@ -1308,13 +1501,34 @@ export function updateOrganization(
   return org;
 }
 
-export function updateOrgDestination(orgId: string, dest: PaymentDestination): Organization | null {
+export function updateOrgDestination(
+  orgId: string,
+  dest: PaymentDestination
+): { org: Organization; trialJustStarted: boolean } | null {
   const db = ensureLoaded();
   const org = db.organizations.find((o) => o.id === orgId);
   if (!org) return null;
+  const hadShortCode = Boolean(org.destination?.shortCode?.trim());
   org.destination = dest;
+  let trialJustStarted = false;
+  const hasNow = Boolean(dest.shortCode?.trim());
+  const trialEnabled = db.settings.trialEnabled ?? true;
+  const trialDays = Math.max(0, db.settings.trialDays ?? 7);
+  if (
+    hasNow &&
+    !hadShortCode &&
+    org.planStatus === 'trial' &&
+    !org.trialStartedAtMs &&
+    trialEnabled &&
+    trialDays > 0
+  ) {
+    const now = Date.now();
+    org.trialStartedAtMs = now;
+    org.trialEndsAtMs = now + trialDays * 24 * 60 * 60 * 1000;
+    trialJustStarted = true;
+  }
   persistState();
-  return org;
+  return { org, trialJustStarted };
 }
 
 /* ---------- Team Accounts & Granular Permissions ---------- */
@@ -1594,7 +1808,7 @@ export function listPublicEvents(): PublicEventListing[] {
   for (const c of db.campaigns) {
     if (!c.published || c.itemType !== 'ticket' || !c.listedOnPublicEvents) continue;
     const org = orgMap.get(c.orgId);
-    if (!org || org.planStatus !== 'active' || !org.destination.shortCode.trim()) continue;
+    if (!org || !isOrgLive(org)) continue;
     listings.push({
       orgSlug: org.slug,
       orgName: org.name,
@@ -2487,4 +2701,304 @@ export async function resetDatabaseToCleanLiveState(): Promise<{
     clearedTickets,
     databaseMode: activeDbMode,
   };
+}
+
+/* ---------- Launch Trial Helpers ---------- */
+export function startOrExtendOrgTrial(
+  orgId: string,
+  extraDays: number
+): Organization | null {
+  const db = ensureLoaded();
+  const org = db.organizations.find((o) => o.id === orgId);
+  if (!org) return null;
+  const days = Math.max(1, Math.min(365, Math.round(extraDays)));
+  const now = Date.now();
+  const base =
+    org.trialEndsAtMs && org.trialEndsAtMs > now ? org.trialEndsAtMs : now;
+  org.planStatus = 'trial';
+  org.trialStartedAtMs = org.trialStartedAtMs || now;
+  org.trialEndsAtMs = base + days * 24 * 60 * 60 * 1000;
+  org.trialExpiredNotifiedAtMs = undefined;
+  org.trialReminderSentAtMs = undefined;
+  persistState();
+  return org;
+}
+
+export function markTrialNoticeSent(
+  orgId: string,
+  kind: 'reminder' | 'expired'
+): void {
+  const db = ensureLoaded();
+  const org = db.organizations.find((o) => o.id === orgId);
+  if (!org) return;
+  const now = Date.now();
+  if (kind === 'reminder') org.trialReminderSentAtMs = now;
+  if (kind === 'expired') org.trialExpiredNotifiedAtMs = now;
+  persistState();
+}
+
+export function activateOrgPlanFree(
+  orgId: string,
+  planType: PlanType,
+  couponCode: string
+): Organization | null {
+  const db = ensureLoaded();
+  const org = db.organizations.find((o) => o.id === orgId);
+  if (!org) return null;
+  org.planType = planType;
+  org.planStatus = 'active';
+  org.appliedCouponCode = couponCode;
+  db.walletLedger.unshift({
+    id: makeId('wld'),
+    orgId: org.id,
+    type: 'plan_fee',
+    amountKes: 0,
+    balanceAfterKes: org.walletBalanceKes,
+    reference: `CPN-${couponCode}`,
+    note: `${planType} activated via coupon ${couponCode} (100% off)`,
+    createdAtMs: Date.now(),
+  });
+  persistState();
+  return org;
+}
+
+export function logPlatformWhatsAppMessage(entry: {
+  orgId: string;
+  orgName: string;
+  recipientPhone: string;
+  eventTag: string;
+  messagePreview: string;
+  status: 'sent' | 'sandbox' | 'failed';
+}): void {
+  const db = ensureLoaded();
+  db.whatsappLogs.unshift({
+    id: makeId('wa'),
+    orgId: entry.orgId,
+    orgName: entry.orgName,
+    transactionId: entry.eventTag,
+    recipientPhone: entry.recipientPhone,
+    messagePreview: entry.messagePreview.slice(0, 500),
+    feeKes: 0,
+    status: entry.status,
+    createdAtMs: Date.now(),
+  });
+  if (db.whatsappLogs.length > 500) {
+    db.whatsappLogs.length = 500;
+  }
+  persistState();
+}
+
+/* ---------- Coupons & Promo Codes ---------- */
+export function listCoupons(): Coupon[] {
+  return [...ensureLoaded().coupons].sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+export function listPublicCoupons(): PublicCouponSummary[] {
+  const now = Date.now();
+  return ensureLoaded()
+    .coupons.filter(
+      (c) =>
+        c.active &&
+        Boolean(c.showOnSite) &&
+        (!c.expiresAtMs || c.expiresAtMs > now) &&
+        (c.maxRedemptions === 0 || c.redemptionCount < c.maxRedemptions)
+    )
+    .map((c) => ({
+      code: c.code,
+      description: c.description,
+      discountType: c.discountType,
+      value: c.value,
+      appliesTo: c.appliesTo,
+      ...(c.expiresAtMs ? { expiresAtMs: c.expiresAtMs } : {}),
+    }));
+}
+
+export function upsertCoupon(input: {
+  id?: string;
+  code: string;
+  description?: string;
+  discountType: CouponDiscountType;
+  value: number;
+  appliesTo: CouponScope;
+  maxRedemptions?: number;
+  expiresAtMs?: number | null;
+  active?: boolean;
+  showOnSite?: boolean;
+}): Coupon {
+  const db = ensureLoaded();
+  const cleanCode = String(input.code || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 24);
+  if (cleanCode.length < 3) {
+    throw new Error('Coupon code must be at least 3 letters or numbers.');
+  }
+  const value = Number(input.value);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error('Coupon value must be greater than zero.');
+  }
+  if (input.discountType === 'percent' && value > 100) {
+    throw new Error('Percentage discount cannot exceed 100%.');
+  }
+  if (input.discountType === 'trial_days' && value > 365) {
+    throw new Error('Extra trial days cannot exceed 365.');
+  }
+  const existing = input.id
+    ? db.coupons.find((c) => c.id === input.id)
+    : db.coupons.find((c) => c.code === cleanCode);
+  const conflict = db.coupons.find(
+    (c) => c.code === cleanCode && (!existing || c.id !== existing.id)
+  );
+  if (conflict) {
+    throw new Error(`Coupon code ${cleanCode} already exists.`);
+  }
+  const maxRedemptions = Math.max(0, Math.round(Number(input.maxRedemptions) || 0));
+  const expiresAtMs =
+    input.expiresAtMs === null || input.expiresAtMs === undefined
+      ? existing?.expiresAtMs
+      : input.expiresAtMs > 0
+      ? Number(input.expiresAtMs)
+      : undefined;
+
+  if (existing) {
+    existing.code = cleanCode;
+    existing.description = String(input.description ?? existing.description).trim().slice(0, 140);
+    existing.discountType = input.discountType;
+    existing.value = Math.round(value * 100) / 100;
+    existing.appliesTo = input.appliesTo;
+    existing.maxRedemptions = maxRedemptions;
+    existing.expiresAtMs = input.expiresAtMs === null ? undefined : expiresAtMs;
+    if (typeof input.active === 'boolean') existing.active = input.active;
+    if (typeof input.showOnSite === 'boolean') existing.showOnSite = input.showOnSite;
+    persistState();
+    return existing;
+  }
+
+  const created: Coupon = {
+    id: makeId('cpn'),
+    code: cleanCode,
+    description: String(input.description || '').trim().slice(0, 140),
+    discountType: input.discountType,
+    value: Math.round(value * 100) / 100,
+    appliesTo: input.appliesTo,
+    maxRedemptions,
+    redemptionCount: 0,
+    ...(expiresAtMs ? { expiresAtMs } : {}),
+    active: input.active ?? true,
+    showOnSite: input.showOnSite ?? false,
+    createdAtMs: Date.now(),
+  };
+  db.coupons.unshift(created);
+  persistState();
+  return created;
+}
+
+export function deleteCoupon(id: string): boolean {
+  const db = ensureLoaded();
+  const idx = db.coupons.findIndex((c) => c.id === id);
+  if (idx === -1) return false;
+  db.coupons.splice(idx, 1);
+  persistState();
+  return true;
+}
+
+export function evaluateCoupon(
+  rawCode: string,
+  planType: PlanType,
+  originalAmountKes: number
+): CouponEvaluation {
+  const code = String(rawCode || '').trim().toUpperCase();
+  const baseAmt = Math.max(0, Math.round(originalAmountKes));
+  if (!code) {
+    return {
+      valid: false,
+      code: '',
+      message: 'Enter a coupon code.',
+      originalAmountKes: baseAmt,
+      discountAmountKes: 0,
+      finalAmountKes: baseAmt,
+    };
+  }
+  const coupon = ensureLoaded().coupons.find((c) => c.code === code);
+  if (!coupon || !coupon.active) {
+    return {
+      valid: false,
+      code,
+      message: 'Coupon code not found or inactive.',
+      originalAmountKes: baseAmt,
+      discountAmountKes: 0,
+      finalAmountKes: baseAmt,
+    };
+  }
+  if (coupon.expiresAtMs && Date.now() > coupon.expiresAtMs) {
+    return {
+      valid: false,
+      code,
+      message: 'This coupon has expired.',
+      originalAmountKes: baseAmt,
+      discountAmountKes: 0,
+      finalAmountKes: baseAmt,
+    };
+  }
+  if (coupon.maxRedemptions > 0 && coupon.redemptionCount >= coupon.maxRedemptions) {
+    return {
+      valid: false,
+      code,
+      message: 'This coupon has reached its maximum uses.',
+      originalAmountKes: baseAmt,
+      discountAmountKes: 0,
+      finalAmountKes: baseAmt,
+    };
+  }
+  if (coupon.appliesTo !== 'all' && coupon.appliesTo !== planType) {
+    return {
+      valid: false,
+      code,
+      message: 'This coupon does not apply to the selected plan.',
+      originalAmountKes: baseAmt,
+      discountAmountKes: 0,
+      finalAmountKes: baseAmt,
+    };
+  }
+  if (coupon.discountType === 'trial_days') {
+    return {
+      valid: true,
+      code: coupon.code,
+      message: `Adds ${Math.round(coupon.value)} free trial days to your workspace.`,
+      discountType: coupon.discountType,
+      value: coupon.value,
+      originalAmountKes: baseAmt,
+      discountAmountKes: 0,
+      finalAmountKes: baseAmt,
+      extraTrialDays: Math.round(coupon.value),
+    };
+  }
+  const discount =
+    coupon.discountType === 'percent'
+      ? Math.round((baseAmt * coupon.value) / 100)
+      : Math.min(baseAmt, Math.round(coupon.value));
+  const finalAmt = Math.max(0, baseAmt - discount);
+  return {
+    valid: true,
+    code: coupon.code,
+    message:
+      finalAmt === 0
+        ? `Coupon applied — 100% off! No M-Pesa payment required.`
+        : `Coupon applied — saves KES ${discount.toLocaleString('en-KE')}.`,
+    discountType: coupon.discountType,
+    value: coupon.value,
+    originalAmountKes: baseAmt,
+    discountAmountKes: discount,
+    finalAmountKes: finalAmt,
+  };
+}
+
+export function incrementCouponRedemption(rawCode: string): void {
+  const code = String(rawCode || '').trim().toUpperCase();
+  const db = ensureLoaded();
+  const coupon = db.coupons.find((c) => c.code === code);
+  if (!coupon) return;
+  coupon.redemptionCount += 1;
+  persistState();
 }

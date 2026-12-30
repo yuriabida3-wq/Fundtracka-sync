@@ -4,7 +4,12 @@ import { LandingPage } from './components/LandingPage';
 import { AppRoute, ThemeMode, TopBar } from './components/TopBar';
 import { fetchPricingSettings, setOrgToken } from './services/api';
 import { getGuideBySlug } from './utils/guides';
-import type { Organization, OrgUser, PlatformSettings } from './types/fundtracka';
+import type {
+  Organization,
+  OrgUser,
+  PlatformSettings,
+  PublicCouponSummary,
+} from './types/fundtracka';
 
 const CHUNK_RELOAD_KEY = 'ft_chunk_reload_at';
 
@@ -261,6 +266,7 @@ export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseLocationRoute());
   const [theme, setTheme] = useState<ThemeMode>(() => readInitialTheme());
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
+  const [publicCoupons, setPublicCoupons] = useState<PublicCouponSummary[]>([]);
   const [currentOrg, setCurrentOrg] = useState<Organization | null>(null);
   const [currentUser, setCurrentUser] = useState<OrgUser | null>(null);
 
@@ -280,7 +286,10 @@ export default function App() {
 
   useEffect(() => {
     fetchPricingSettings()
-      .then((res) => setSettings(res.settings))
+      .then((res) => {
+        setSettings(res.settings);
+        setPublicCoupons(res.publicCoupons || []);
+      })
       .catch(() => undefined);
   }, [route.name]);
 
@@ -317,12 +326,12 @@ export default function App() {
       > = {
         home: {
           title: 'FundTracka – Direct M-Pesa QR Links & Fund Tracking',
-          desc: 'Collect M-Pesa payments straight into your own Till, Paybill, or Bank. Instant QR posters, live goals and expenses, and team roles for any business or group.',
+          desc: 'One click-and-pay M-Pesa link and event ticketing platform straight into your own Till or Paybill. QR door tickets, branded receipts, and a 7-day free trial.',
           path: '/',
         },
         about: {
-          title: 'About FundTracka – M-Pesa Links & Tracking for Kenya',
-          desc: 'Learn how FundTracka turns Kenyan M-Pesa Till, Paybill, and Bank accounts into shareable QR payment links with expense tracking and team roles.',
+          title: 'About FundTracka – M-Pesa Payment Links & Event Tickets for Kenya',
+          desc: 'Learn how FundTracka turns Kenyan M-Pesa Buy Goods Till and Paybill accounts into shareable click-and-pay links, event tickets, and QR posters.',
           path: '/about',
         },
         contact: {
@@ -395,6 +404,11 @@ export default function App() {
           : metaByRoute[route.name] || metaByRoute.home;
       document.title = meta.title;
       document.querySelector('meta[name="description"]')?.setAttribute('content', meta.desc);
+      document.querySelector('meta[property="og:title"]')?.setAttribute('content', meta.title);
+      document.querySelector('meta[property="og:description"]')?.setAttribute('content', meta.desc);
+      document
+        .querySelector('meta[property="og:url"]')
+        ?.setAttribute('content', `${window.location.origin}${meta.path}`);
       document
         .querySelector('meta[name="robots"]')
         ?.setAttribute('content', meta.robots || 'index, follow, max-image-preview:large, max-snippet:-1');
@@ -444,7 +458,7 @@ export default function App() {
       return <ContactPage settings={settings} onNavigate={navigate} />;
     }
     if (route.name === 'pricing') {
-      return <PricingPage settings={settings} onNavigate={navigate} />;
+      return <PricingPage settings={settings} publicCoupons={publicCoupons} onNavigate={navigate} />;
     }
     if (route.name === 'privacy') {
       return <PrivacyPage settings={settings} onNavigate={navigate} />;
@@ -485,7 +499,7 @@ export default function App() {
     if (route.name === 'publicOrg') {
       return <PublicOrgPage slug={route.slug} onNavigate={navigate} />;
     }
-    return <LandingPage settings={settings} onNavigate={navigate} />;
+    return <LandingPage settings={settings} publicCoupons={publicCoupons} onNavigate={navigate} />;
   };
 
   return (

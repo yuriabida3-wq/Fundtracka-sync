@@ -2,11 +2,15 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   Building2,
+  Calendar,
+  CalendarClock,
+  Check,
   CheckCircle2,
   Church,
   Download,
   ExternalLink,
   Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
@@ -14,7 +18,9 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  MapPin,
   MessageCircle,
+  Palette,
   Plus,
   Printer,
   QrCode,
@@ -25,7 +31,8 @@ import {
   Settings,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
+  Smartphone,
+  Tag,
   Ticket,
   Trash2,
   Upload,
@@ -43,6 +50,7 @@ import {
   fetchPaymentStatus,
   logoutOrg,
   payOrgPlanApi,
+  previewCouponApi,
   removeTeamMemberApi,
   saveCampaignApi,
   setOrgToken,
@@ -56,6 +64,7 @@ import {
 import type {
   Campaign,
   CampaignItemType,
+  CouponEvaluation,
   DestinationType,
   EventTicket,
   ExpenseRecord,
@@ -65,14 +74,17 @@ import type {
   OrgUser,
   PlanType,
   PlatformSettings,
+  PublicLinkStyle,
   Transaction,
   WalletLedgerEntry,
   WhatsAppLogEntry,
 } from '../types/fundtracka';
+import { BRAND_COLOR_PRESETS, COVER_BANNER_PRESETS } from '../utils/brandTheme';
 import { formatKes } from '../utils/fees';
 import { compressImageForUpload } from '../utils/imageCompress';
 import { downloadFundReportPdf } from '../utils/pdfReport';
 import { DoorCamScanner } from './DoorCamScanner';
+import { PublicLinkPreview } from './PublicLinkPreview';
 import { QrPosterCard } from './QrCodePoster';
 import type { AppRoute } from './TopBar';
 
@@ -186,7 +198,7 @@ const ACTION_PRESETS: ActionPreset[] = [
     defaultTitle: 'Event Pass Ticket',
     defaultCategoryLabel: 'Event Ticket',
     defaultAmount: 1000,
-    defaultGoal: 100000,
+    defaultGoal: 0,
     defaultSummary: 'Reserve your spot and receive a scannable single-use QR pass.',
     defaultImage: '/images/event-gathering.jpg',
     defaultPrompt: 'Guest Name / Pass Note',
@@ -326,14 +338,28 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [newMemberRole, setNewMemberRole] = useState<MemberRole>('treasurer');
   const [newMemberPass, setNewMemberPass] = useState('team1234');
 
-  // Settings drafts
+  // Settings & link customization drafts
   const [waEnabledDraft, setWaEnabledDraft] = useState(true);
   const [waTemplateDraft, setWaTemplateDraft] = useState('');
-  const [showPublicExpensesDraft, setShowPublicExpensesDraft] = useState(true);
+  const [showPublicTotalsDraft, setShowPublicTotalsDraft] = useState(false);
+  const [showPublicExpensesDraft, setShowPublicExpensesDraft] = useState(false);
   const [destTypeDraft, setDestTypeDraft] = useState<DestinationType>('till');
   const [destShortCodeDraft, setDestShortCodeDraft] = useState('');
   const [destAccountDraft, setDestAccountDraft] = useState('');
   const [destNameDraft, setDestNameDraft] = useState('');
+  const [brandColorDraft, setBrandColorDraft] = useState('#2563EB');
+  const [heroImageDraft, setHeroImageDraft] = useState('');
+  const [linkStyleDraft, setLinkStyleDraft] = useState<PublicLinkStyle>('classic');
+  const [taglineDraft, setTaglineDraft] = useState('');
+  const [locationDraft, setLocationDraft] = useState('');
+  const [uploadingHeroBanner, setUploadingHeroBanner] = useState(false);
+  const [savingAppearance, setSavingAppearance] = useState(false);
+
+  // Public link preview & coupon state
+  const [showLinkPreview, setShowLinkPreview] = useState(false);
+  const [couponCodeDraft, setCouponCodeDraft] = useState('');
+  const [couponEval, setCouponEval] = useState<CouponEvaluation | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
 
   const [initialTabPicked, setInitialTabPicked] = useState(false);
 
@@ -345,6 +371,10 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [setupItemMode, setSetupItemMode] = useState<'fixed' | 'flexible'>('fixed');
   const [setupItemAmount, setSetupItemAmount] = useState(1000);
   const [setupItemGoal, setSetupItemGoal] = useState(0);
+  const [setupItemCapacity, setSetupItemCapacity] = useState<number | ''>(200);
+  const [setupEventDateIso, setSetupEventDateIso] = useState('');
+  const [setupEventVenue, setSetupEventVenue] = useState('');
+  const [setupListedPublicEvents, setSetupListedPublicEvents] = useState(true);
   const [setupItemType, setSetupItemType] = useState<CampaignItemType>('collection');
   const [setupItemCategoryLabel, setSetupItemCategoryLabel] = useState('Collection');
   const [setupItemImage, setSetupItemImage] = useState('/images/hero-qr.jpg');
@@ -394,18 +424,27 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
       setSettings(res.settings);
       setWaEnabledDraft(Boolean(res.organization.whatsappEnabled));
       setWaTemplateDraft(res.organization.whatsappTemplate || '');
+      setShowPublicTotalsDraft(Boolean(res.organization.showPublicTotals));
       setShowPublicExpensesDraft(Boolean(res.organization.showPublicExpenses));
-      setDestTypeDraft(dest.type || 'till');
+      setDestTypeDraft(dest.type === 'paybill' ? 'paybill' : 'till');
       setDestShortCodeDraft(dest.shortCode || '');
       setDestAccountDraft(dest.accountNumber || '');
       setDestNameDraft(dest.accountName || res.organization.name);
+      setBrandColorDraft(res.organization.brandColor || '#2563EB');
+      setHeroImageDraft(res.organization.heroImageUrl || '');
+      setLinkStyleDraft(res.organization.linkStyle || 'classic');
+      setTaglineDraft(res.organization.tagline || '');
+      setLocationDraft(res.organization.location || '');
       setPlanChoice(res.organization.planType || 'monthly_1200');
 
       if (!initialTabPicked) {
         setInitialTabPicked(true);
-        const needsSetup =
-          !(dest.shortCode || '').trim() || res.organization.planStatus !== 'active';
-        if (res.organization.planStatus !== 'active' || (currentUser.role !== 'scanner' && needsSetup)) {
+        const orgTrialActive =
+          res.organization.planStatus === 'trial' &&
+          Boolean(res.organization.trialEndsAtMs && res.organization.trialEndsAtMs > Date.now());
+        const isUnlocked = res.organization.planStatus === 'active' || orgTrialActive;
+        const needsSetup = !(dest.shortCode || '').trim() || !isUnlocked;
+        if (!isUnlocked || (currentUser.role !== 'scanner' && needsSetup)) {
           setTab('setup');
         }
       }
@@ -636,6 +675,45 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     }
   };
 
+  const handleHeroBannerUpload = async (file: File) => {
+    setUploadingHeroBanner(true);
+    try {
+      const compressed = await compressImageForUpload(file, 1400, 0.8);
+      const uploaded = await uploadCampaignImageApi(compressed.mimeType, compressed.base64);
+      setHeroImageDraft(uploaded.url);
+      const res = await updateOrgSettingsApi({ heroImageUrl: uploaded.url });
+      setOrg(res.organization);
+      showToast('Cover banner uploaded and applied to your public payment link.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Cover banner upload failed.');
+    } finally {
+      setUploadingHeroBanner(false);
+    }
+  };
+
+  const handleSaveAppearance = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!canEditSettings) return;
+    setSavingAppearance(true);
+    try {
+      const res = await updateOrgSettingsApi({
+        brandColor: brandColorDraft,
+        heroImageUrl: heroImageDraft.trim(),
+        linkStyle: linkStyleDraft,
+        tagline: taglineDraft.trim(),
+        location: locationDraft.trim(),
+        showPublicTotals: showPublicTotalsDraft,
+        showPublicExpenses: showPublicTotalsDraft ? showPublicExpensesDraft : false,
+      });
+      setOrg(res.organization);
+      showToast('Public payment link appearance & privacy saved.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save link customization.');
+    } finally {
+      setSavingAppearance(false);
+    }
+  };
+
   const getEditingImages = (camp: Partial<Campaign> | null): string[] => {
     if (!camp) return [];
     const list = camp.imageUrls && camp.imageUrls.length > 0 ? camp.imageUrls : camp.imageUrl ? [camp.imageUrl] : [];
@@ -816,19 +894,53 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     return () => window.clearInterval(timer);
   }, [planTxId]);
 
+  const handleApplyCoupon = async () => {
+    const code = couponCodeDraft.trim().toUpperCase();
+    if (!code) {
+      setCouponEval(null);
+      return;
+    }
+    setCouponBusy(true);
+    setPlanPayError(null);
+    try {
+      const res = await previewCouponApi({
+        code,
+        planType: planChoice,
+        billing: planChoice === 'event_800' ? 'monthly' : planBillingCycle,
+      });
+      setCouponEval(res);
+      if (!res.valid) {
+        showToast(res.message);
+      } else {
+        showToast(`Coupon ${res.code} applied!`);
+      }
+    } catch (err) {
+      setCouponEval(null);
+      const msg = err instanceof Error ? err.message : 'Invalid coupon code.';
+      setPlanPayError(msg);
+      showToast(msg);
+    } finally {
+      setCouponBusy(false);
+    }
+  };
+
   const handlePayPlan = async () => {
     setPlanPayError(null);
     try {
+      const codeToSend = couponCodeDraft.trim().toUpperCase() || undefined;
       const res = await payOrgPlanApi({
         planType: planChoice,
         billing: planChoice === 'event_800' ? 'monthly' : planBillingCycle,
         phone: planPhone.trim() || org?.contactPhone,
+        couponCode: codeToSend,
       });
       if (res.organization) setOrg(res.organization);
       if (res.mode === 'nagato' && res.transaction?.status === 'pending') {
         setPlanTxId(res.transaction.id);
         showToast(res.message || 'Check your phone to confirm your package M-Pesa prompt.');
       } else {
+        setCouponCodeDraft('');
+        setCouponEval(null);
         await loadData();
         showToast(res.message || 'Plan activated.');
       }
@@ -907,21 +1019,25 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const handleSaveDestination = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const cleanType: DestinationType = destTypeDraft === 'paybill' ? 'paybill' : 'till';
       const res = await updateOrgDestinationApi({
-        type: destTypeDraft,
+        type: cleanType,
         providerName:
-          destTypeDraft === 'till'
+          cleanType === 'till'
             ? 'Safaricom M-Pesa Buy Goods'
-            : destTypeDraft === 'paybill'
-            ? 'Safaricom M-Pesa Paybill'
-            : 'Bank Account',
+            : 'Safaricom M-Pesa Paybill',
         shortCode: destShortCodeDraft,
-        accountNumber: destAccountDraft || undefined,
+        accountNumber: cleanType === 'paybill' ? destAccountDraft || undefined : undefined,
         accountName: destNameDraft,
         channelStatus: 'pending',
       });
       setOrg(res.organization);
-      showToast(res.channelRegistration.message);
+      if (res.trialJustStarted) {
+        showToast('Till/Paybill saved — your free launch trial is now live!');
+      } else {
+        showToast(res.channelRegistration.message);
+      }
+      await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Channel update failed.');
     }
@@ -932,7 +1048,8 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
       const res = await updateOrgSettingsApi({
         whatsappEnabled: waEnabledDraft,
         whatsappTemplate: waTemplateDraft,
-        showPublicExpenses: showPublicExpensesDraft,
+        showPublicTotals: showPublicTotalsDraft,
+        showPublicExpenses: showPublicTotalsDraft ? showPublicExpensesDraft : false,
       });
       setOrg(res.organization);
       showToast('Workspace preferences saved.');
@@ -947,8 +1064,12 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
     setSetupItemSummary(preset.defaultSummary);
     setSetupItemMode(preset.pricingMode);
     setSetupItemAmount(preset.defaultAmount);
-    setSetupItemGoal(preset.defaultGoal);
+    setSetupItemGoal(0);
     setSetupItemType(preset.itemType);
+    if (preset.itemType === 'ticket') {
+      setSetupItemCapacity(200);
+      setSetupListedPublicEvents(true);
+    }
     setSetupItemCategoryLabel(preset.defaultCategoryLabel);
     setSetupItemImage(preset.defaultImage);
     setSetupItemPrompt(preset.defaultPrompt);
@@ -980,20 +1101,33 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           : undefined;
       const finalImages =
         setupItemImages.length > 0 ? setupItemImages.slice(0, 3) : [setupItemImage];
+      const ticketCapNum =
+        setupItemType === 'ticket' && setupItemCapacity !== ''
+          ? Math.max(0, Math.round(Number(setupItemCapacity) || 0))
+          : 0;
+      if (org && canEditSettings && Boolean(org.showPublicTotals) !== showPublicTotalsDraft) {
+        await updateOrgSettingsApi({
+          showPublicTotals: showPublicTotalsDraft,
+          showPublicExpenses: showPublicTotalsDraft ? showPublicExpensesDraft : false,
+        }).catch(() => undefined);
+      }
       await saveCampaignApi({
         title: setupItemTitle.trim(),
         categoryLabel: setupItemCategoryLabel,
         itemType: setupItemType,
         pricingMode: setupItemMode,
         unitAmountKes: Math.max(0, Number(setupItemAmount) || 0),
-        goalAmountKes: Math.max(0, Number(setupItemGoal) || 0),
+        goalAmountKes: showPublicTotalsDraft ? Math.max(0, Number(setupItemGoal) || 0) : 0,
         summary: setupItemSummary.trim(),
         description: setupItemDescription.trim(),
         imageUrl: finalImages[0] || setupItemImage,
         imageUrls: finalImages,
         unitPromptLabel: setupItemPrompt,
         unitsList,
-        listedOnPublicEvents: setupItemType === 'ticket',
+        ticketCapacity: ticketCapNum > 0 ? ticketCapNum : undefined,
+        eventDateIso: setupItemType === 'ticket' && setupEventDateIso ? setupEventDateIso : undefined,
+        eventVenue: setupItemType === 'ticket' && setupEventVenue.trim() ? setupEventVenue.trim() : undefined,
+        listedOnPublicEvents: setupItemType === 'ticket' ? setupListedPublicEvents : false,
         published: true,
         featured: campaigns.length === 0,
       });
@@ -1002,7 +1136,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
       setSetupItemDescription('');
       setSetupItemImages([]);
       await loadData();
-      showToast('Payment item saved! You can edit it anytime below or in Links & QR.');
+      showToast('Payment link item saved! Preview how buyers see it anytime.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to save item.');
     } finally {
@@ -1058,7 +1192,14 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
   const shareUrl = `${window.location.origin}/c/${encodeURIComponent(org.slug)}`;
   const hasDestination = Boolean((org.destination?.shortCode || '').trim());
-  const isPlanActive = org.planStatus === 'active';
+  const trialEndsMs = org.trialEndsAtMs ?? 0;
+  const isTrialActive = org.planStatus === 'trial' && trialEndsMs > Date.now();
+  const isTrialExpired = org.planStatus === 'trial' && trialEndsMs > 0 && trialEndsMs <= Date.now();
+  const trialDaysLeft = isTrialActive
+    ? Math.max(1, Math.ceil((trialEndsMs - Date.now()) / (24 * 60 * 60 * 1000)))
+    : 0;
+  const isPaidPlan = org.planStatus === 'active';
+  const isPlanActive = isPaidPlan || isTrialActive;
   const isOrgLive = isPlanActive && hasDestination;
   const effectiveTab: DashTab = !isPlanActive ? 'setup' : tab;
 
@@ -1114,6 +1255,15 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           </div>
           {/* Compact mobile actions */}
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowLinkPreview(true)}
+              aria-label="Preview Public Link"
+              title="Preview Public Link"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-[#0B1026] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Smartphone className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => onNavigate({ name: 'publicOrg', slug: org.slug })}
@@ -1179,11 +1329,19 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2 hidden lg:block">
           <button
             type="button"
+            onClick={() => setShowLinkPreview(true)}
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            Preview Public Link
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigate({ name: 'publicOrg', slug: org.slug })}
             className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0B1026] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            Open Public Page
+            Open Live Page
           </button>
           <button
             type="button"
@@ -1201,16 +1359,48 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
       {/* Main Content */}
       <main className="lg:col-span-9 space-y-5 sm:space-y-6 min-w-0 w-full">
+        {isTrialActive && (
+          <div className="rounded-2xl border border-[#0D9488]/35 bg-[#0D9488]/8 dark:bg-[#0D9488]/15 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <CalendarClock className="w-5 h-5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#0B1026] dark:text-white">
+                  Free trial active — {trialDaysLeft} {trialDaysLeft === 1 ? 'day' : 'days'} left
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                  All features and live links work until {new Date(trialEndsMs).toLocaleDateString('en-KE', { month: 'short', day: 'numeric', year: 'numeric' })}. Choose a plan or apply a coupon anytime to keep your links live.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('setup');
+                window.setTimeout(() => {
+                  document.getElementById('plan-activation-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 80);
+              }}
+              className="shrink-0 px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Choose Plan
+            </button>
+          </div>
+        )}
+
         {!isPlanActive && (
-          <div className="rounded-2xl border-2 border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-2xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
               <Lock className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <p className="text-sm font-bold text-amber-950 dark:text-amber-200">
-                  Workspace locked until plan payment
+                  {isTrialExpired
+                    ? 'Free trial ended — public payment links are paused'
+                    : 'Link your Till/Paybill to start your 7-day free trial'}
                 </p>
                 <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
-                  Complete your setup below, then choose and pay for your plan (starting at KES 800) to unlock Overview, Links &amp; QR, Door Scanner, Expenses, PDF Reports, Team Access, and live M-Pesa payments.
+                  {isTrialExpired
+                    ? 'Pick a package or enter a promo coupon in Step 4 below to reactivate your payment links, ticket sales, and full workspace.'
+                    : 'Connect your M-Pesa Till or Paybill in Step 2 to unlock your free launch trial automatically, or choose a plan anytime below.'}
                 </p>
               </div>
             </div>
@@ -1221,7 +1411,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               }
               className="shrink-0 px-4 py-2 rounded-xl bg-amber-900 dark:bg-amber-300 text-white dark:text-[#0B1026] text-xs font-bold cursor-pointer whitespace-nowrap"
             >
-              Pay to Unlock
+              {isTrialExpired ? 'Reactivate Now' : 'View Plans'}
             </button>
           </div>
         )}
@@ -1232,35 +1422,38 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
             <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#60A5FA]">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Workspace Setup
+                  <p className="text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                    Workspace setup
                   </p>
                   <h1 className="font-display text-xl sm:text-3xl font-bold text-[#0B1026] dark:text-white mt-0.5">
-                    {isOrgLive ? 'Your page is live!' : 'Set up free. Pay only to go live.'}
+                    {isOrgLive
+                      ? isTrialActive
+                        ? `You are live on your ${trialDaysLeft}-day free trial`
+                        : 'Your payment link is live'
+                      : 'Set up your link and go live'}
                   </h1>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
                     {isOrgLive
-                      ? 'Your payout destination and plan are active. Customers can pay via M-Pesa anytime.'
-                      : 'Configure what you collect, add your Till/Paybill, and preview your page for free. Choose a paid plan below when you are ready to go live.'}
+                      ? 'Customers can click your link, pay via M-Pesa straight to your Till or Paybill, and receive instant receipts or QR tickets.'
+                      : 'Connect your Till or Paybill with the setup wizard, add your items or event tickets, and preview how clients see your page.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => onNavigate({ name: 'publicOrg', slug: org.slug })}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0B1026] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    onClick={() => setShowLinkPreview(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold cursor-pointer"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    {isOrgLive ? 'Open Live Page' : 'Preview Page'}
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Preview Link
                   </button>
                   <button
                     type="button"
                     onClick={() => setQrModalCamp(null)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B1026] dark:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0B1026] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <QrCode className="w-3.5 h-3.5" />
-                    Preview QR
+                    QR Poster
                   </button>
                 </div>
               </div>
@@ -1377,7 +1570,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               </div>
             </section>
 
-            {/* Step 2: Connect Payout Destination (Till, Paybill, Bank) */}
+            {/* Step 2: Connect Payout Destination (Till or Paybill via Setup Wizard) */}
             <form
               onSubmit={handleSaveDestination}
               className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4"
@@ -1385,17 +1578,58 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-[#0B1026] dark:text-white">
-                    2. Where should M-Pesa money go?
+                    2. Connect your M-Pesa Till or Paybill
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-                    Payments go directly into your own Till, Paybill, or Bank account.
+                    Payments settle directly into your own Safaricom Buy Goods Till or Paybill connected via the setup wizard.
                   </p>
                 </div>
                 <Landmark className="w-5 h-5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                {(['till', 'paybill', 'bank'] as DestinationType[]).map((t) => (
+              {canEditDestination && (
+                <div className="rounded-2xl border border-[#2563EB]/25 bg-[#2563EB]/6 dark:bg-[#2563EB]/12 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#0B1026] dark:text-white">
+                      {nagatoSetup?.has_mpesa
+                        ? 'M-Pesa Till / Paybill connected via setup wizard'
+                        : 'Guided Till & Paybill Setup Wizard (Recommended)'}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                      {nagatoSetup?.has_mpesa
+                        ? 'Your checkout routing is connected and ready for live M-Pesa prompts.'
+                        : 'Link your Buy Goods Till or Paybill in under 2 minutes with zero manual configuration.'}
+                    </p>
+                  </div>
+                  {!nagatoSetup?.has_mpesa && (
+                    <button
+                      type="button"
+                      disabled={launchingWizard}
+                      onClick={async () => {
+                        setLaunchingWizard(true);
+                        try {
+                          const res = await startDashboardNagatoSetupApi();
+                          if (res.wizard_url) {
+                            window.location.href = res.wizard_url;
+                          } else {
+                            showToast('Setup wizard is not ready yet. Save your Till or Paybill below or contact support.');
+                          }
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Could not open the setup wizard.');
+                        } finally {
+                          setLaunchingWizard(false);
+                        }
+                      }}
+                      className="shrink-0 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {launchingWizard ? 'Opening Wizard...' : 'Open Setup Wizard'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                {(['till', 'paybill'] as DestinationType[]).map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -1407,7 +1641,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                         : 'border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] text-[#0B1026] dark:text-slate-200'
                     }`}
                   >
-                    {t === 'till' ? 'Buy Goods Till' : t === 'paybill' ? 'Paybill' : 'Bank Account'}
+                    {t === 'till' ? 'Buy Goods Till' : 'Paybill'}
                   </button>
                 ))}
               </div>
@@ -1417,15 +1651,15 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   value={destShortCodeDraft}
                   disabled={!canEditDestination}
                   onChange={(e) => setDestShortCodeDraft(e.target.value.replace(/\s+/g, ''))}
-                  placeholder={destTypeDraft === 'till' ? 'Till number (e.g. 5482910)' : destTypeDraft === 'bank' ? 'Bank Paybill (e.g. 247247)' : 'Paybill number (e.g. 400200)'}
+                  placeholder={destTypeDraft === 'till' ? 'Till number (e.g. 5482910)' : 'Paybill number (e.g. 400200)'}
                   className={`${inputClass} font-mono-num`}
                 />
-                {destTypeDraft !== 'till' && (
+                {destTypeDraft === 'paybill' && (
                   <input
                     value={destAccountDraft}
                     disabled={!canEditDestination}
                     onChange={(e) => setDestAccountDraft(e.target.value)}
-                    placeholder={destTypeDraft === 'bank' ? 'Bank account number' : 'Account name / prefix'}
+                    placeholder="Account name / reference"
                     className={`${inputClass} font-mono-num`}
                   />
                 )}
@@ -1433,7 +1667,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   value={destNameDraft}
                   disabled={!canEditDestination}
                   onChange={(e) => setDestNameDraft(e.target.value)}
-                  placeholder="Official account name"
+                  placeholder="Registered business or organization name"
                   className={destTypeDraft === 'till' ? inputClass : `${inputClass} sm:col-span-2`}
                 />
               </div>
@@ -1441,43 +1675,17 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {hasDestination
-                    ? `Saved: ${org.destination.type.toUpperCase()} ${org.destination.shortCode}`
-                    : 'Not connected yet — add your number to enable live checkouts.'}
+                    ? `Saved: ${org.destination.type === 'paybill' ? 'Paybill' : 'Till'} ${org.destination.shortCode}`
+                    : 'Saving your Till or Paybill starts your free launch trial automatically.'}
                 </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  {canEditDestination && nagatoSetup?.configured && !nagatoSetup.has_mpesa && (
-                    <button
-                      type="button"
-                      disabled={launchingWizard}
-                      onClick={async () => {
-                        setLaunchingWizard(true);
-                        try {
-                          const res = await startDashboardNagatoSetupApi();
-                          if (res.wizard_url) {
-                            window.location.href = res.wizard_url;
-                          } else {
-                            showToast('Setup wizard URL unavailable. Contact support.');
-                          }
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : 'Could not launch setup wizard.');
-                        } finally {
-                          setLaunchingWizard(false);
-                        }
-                      }}
-                      className="px-4 py-2.5 rounded-xl border border-[#2563EB] text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#2563EB]/10 text-xs sm:text-sm font-semibold cursor-pointer"
-                    >
-                      {launchingWizard ? 'Opening Wizard...' : 'Set up Till/Paybill'}
-                    </button>
-                  )}
-                  {canEditDestination && (
-                    <button
-                      type="submit"
-                      className="px-5 py-2.5 rounded-xl bg-[#0B1026] dark:bg-[#2563EB] hover:opacity-95 text-white text-xs sm:text-sm font-semibold cursor-pointer"
-                    >
-                      Save Payout Number
-                    </button>
-                  )}
-                </div>
+                {canEditDestination && (
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl bg-[#0B1026] dark:bg-[#0D9488] hover:opacity-95 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                  >
+                    Save {destTypeDraft === 'paybill' ? 'Paybill' : 'Till'}
+                  </button>
+                )}
               </div>
             </form>
 
@@ -1502,11 +1710,77 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 )}
               </div>
 
+              {/* Explicit Owner Privacy Question BEFORE Generating Public Link */}
+              <div className="rounded-2xl border border-[#2563EB]/25 bg-[#F7F8FC] dark:bg-[#0B1122] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#0B1026] dark:text-white flex items-center gap-1.5">
+                    <EyeOff className="w-3.5 h-3.5 text-[#0D9488]" />
+                    Before generating your customer payment link: should collected money be visible?
+                  </p>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={!canEditSettings}
+                    onClick={() => {
+                      setShowPublicTotalsDraft(false);
+                      setShowPublicExpensesDraft(false);
+                      setSetupItemGoal(0);
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                      !showPublicTotalsDraft
+                        ? 'border-[#0D9488] bg-[#0D9488]/10 dark:bg-[#0D9488]/15'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629]'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-[#0B1026] dark:text-white">
+                      Private — Analytics only (Recommended)
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                      Customers only see prices, details, and remaining ticket passes. Collected money stays strictly in your private Analytics.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canEditSettings}
+                    onClick={() => setShowPublicTotalsDraft(true)}
+                    className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                      showPublicTotalsDraft
+                        ? 'border-[#2563EB] bg-[#2563EB]/10 dark:bg-[#2563EB]/15'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629]'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-[#0B1026] dark:text-white">
+                      Public totals (Church / Community drives)
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                      Show total KES collected and progress bar publicly on your payment link.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  value={setupItemType}
+                  onChange={(e) => {
+                    const nextType = e.target.value as CampaignItemType;
+                    setSetupItemType(nextType);
+                    if (nextType === 'ticket') {
+                      setSetupItemMode('fixed');
+                      if (!setupItemCapacity) setSetupItemCapacity(200);
+                    }
+                  }}
+                  className={inputClass}
+                >
+                  <option value="collection">Product / Service / Booking / Offering</option>
+                  <option value="ticket">Event Ticket (Live Stock Counter + Single-Use QR)</option>
+                  <option value="unit_rent">Landlord / Property Rent (Door / Unit List)</option>
+                </select>
                 <input
                   value={setupItemTitle}
                   onChange={(e) => setSetupItemTitle(e.target.value)}
-                  placeholder="Item or service title"
+                  placeholder={setupItemType === 'ticket' ? 'Event or Ticket tier name (e.g. VIP Pass)' : 'Item or service title'}
                   className={inputClass}
                 />
                 <select
@@ -1514,25 +1788,85 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   onChange={(e) => setSetupItemMode(e.target.value as 'fixed' | 'flexible')}
                   className={inputClass}
                 >
-                  <option value="fixed">Fixed price (bookings, products, rent, tickets)</option>
+                  <option value="fixed">Fixed price (tickets, bookings, products, rent)</option>
                   <option value="flexible">Any amount (offerings, drives, open invoices)</option>
                 </select>
-                <input
-                  type="number"
-                  min={setupItemType === 'ticket' ? 0 : 1}
-                  value={setupItemAmount}
-                  onChange={(e) => setSetupItemAmount(Number(e.target.value))}
-                  placeholder="Amount (KES)"
-                  className={`${inputClass} font-mono-num`}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={setupItemGoal}
-                  onChange={(e) => setSetupItemGoal(Number(e.target.value))}
-                  placeholder="Optional target goal (0 = hide bar)"
-                  className={`${inputClass} font-mono-num`}
-                />
+                <div>
+                  <input
+                    type="number"
+                    min={setupItemType === 'ticket' ? 0 : 1}
+                    value={setupItemAmount}
+                    onChange={(e) => setSetupItemAmount(Number(e.target.value))}
+                    placeholder={setupItemType === 'ticket' ? 'Ticket Price KES (0 = Free RSVP)' : 'Amount (KES)'}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                </div>
+
+                {setupItemType === 'ticket' && (
+                  <>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Total Tickets Available (e.g. 200)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={setupItemCapacity}
+                        onChange={(e) =>
+                          setSetupItemCapacity(e.target.value ? Math.max(0, Number(e.target.value)) : '')
+                        }
+                        placeholder="e.g. 200 (leave blank for unlimited)"
+                        className={`${inputClass} font-mono-num`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Event Date
+                      </label>
+                      <input
+                        type="date"
+                        value={setupEventDateIso}
+                        onChange={(e) => setSetupEventDateIso(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={setupEventVenue}
+                      onChange={(e) => setSetupEventVenue(e.target.value)}
+                      placeholder="Event Venue / Gate Location (e.g. Carnivore Grounds, Nairobi)"
+                      className={`${inputClass} sm:col-span-2`}
+                    />
+                    <label className="sm:col-span-2 flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={setupListedPublicEvents}
+                        onChange={(e) => setSetupListedPublicEvents(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300"
+                      />
+                      <span>
+                        List this event on the FundTracka Public Events directory (shows remaining tickets live with zero extra ticket commission).
+                      </span>
+                    </label>
+                  </>
+                )}
+
+                {showPublicTotalsDraft && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      Public Target Goal (KES — shown only because Public Totals is enabled)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={setupItemGoal}
+                      onChange={(e) => setSetupItemGoal(Number(e.target.value))}
+                      placeholder="Optional target goal (0 = hide progress bar)"
+                      className={`${inputClass} font-mono-num`}
+                    />
+                  </div>
+                )}
+
                 <input
                   value={setupItemSummary}
                   onChange={(e) => setSetupItemSummary(e.target.value)}
@@ -1635,7 +1969,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
               {campaigns.length > 0 && (
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     Saved items — click Edit to update photos or description
                   </p>
                   <div className="grid sm:grid-cols-2 gap-2.5">
@@ -1783,7 +2117,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   <div className="space-y-3">
                     {!hasDestination && (
                       <p className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                        Remember to save your Till, Paybill, or Bank number in Step 2 above so customers can pay once your plan is active.
+                        Remember to connect your Till or Paybill in Step 2 above so customers can pay once your plan is active.
                       </p>
                     )}
 
@@ -1822,6 +2156,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           onClick={() => {
                             setPlanChoice(p.id);
                             setPlanPayError(null);
+                            setCouponEval(null);
                           }}
                           className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer ${
                             planChoice === p.id
@@ -1836,6 +2171,45 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{p.sub}</p>
                         </button>
                       ))}
+                    </div>
+
+                    {/* Optional Coupon / Promo Code */}
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-3.5 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="relative flex-1">
+                          <Tag className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={couponCodeDraft}
+                            onChange={(e) => {
+                              setCouponCodeDraft(e.target.value.toUpperCase());
+                              if (couponEval) setCouponEval(null);
+                            }}
+                            placeholder="Promo or coupon code (optional)"
+                            className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-xs font-mono-num uppercase text-[#0B1026] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={couponBusy || !couponCodeDraft.trim()}
+                          onClick={() => void handleApplyCoupon()}
+                          className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0F1629] text-xs font-semibold text-[#0B1026] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          {couponBusy ? 'Checking...' : 'Apply code'}
+                        </button>
+                      </div>
+                      {couponEval && (
+                        <p
+                          className={`text-xs font-semibold ${
+                            couponEval.valid ? 'text-[#0D9488] dark:text-[#2DD4BF]' : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {couponEval.message}
+                          {couponEval.valid && couponEval.discountType !== 'trial_days'
+                            ? ` — Pay ${formatKes(couponEval.finalAmountKes)} (was ${formatKes(couponEval.originalAmountKes)}).`
+                            : ''}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
@@ -1853,7 +2227,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                         onClick={() => void handlePayPlan()}
                         className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        {planTxId ? 'Awaiting M-Pesa PIN...' : 'Pay & Go Live via M-Pesa'}
+                        {planTxId
+                          ? 'Awaiting M-Pesa PIN...'
+                          : couponEval?.valid && couponEval.discountType === 'trial_days'
+                          ? `Claim +${couponEval.extraTrialDays} Free Trial Days`
+                          : couponEval?.valid && couponEval.finalAmountKes === 0
+                          ? 'Activate Free with Coupon'
+                          : 'Pay & Go Live via M-Pesa'}
                       </button>
                     </div>
                     {planTxId && (
@@ -1867,7 +2247,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       </p>
                     )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Note: Your plan unlocks the platform and starts with a <strong>KES 0.00 Service Wallet</strong> (no free credit). After activating, top up your prepaid Service Wallet (min KES 200) to cover M-Pesa transaction costs and optional WhatsApp receipts.
+                      Your plan starts with a <strong>KES 0.00 Service Wallet</strong> (no free credit). Top up your prepaid Service Wallet (min KES 200) to cover M-Pesa transaction costs and optional WhatsApp receipts.
                     </p>
                   </div>
                 )
@@ -2209,49 +2589,65 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         {effectiveTab === 'campaigns' && (
           <div className="space-y-5 sm:space-y-6 ft-snap-view">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-              <h1 className="font-display text-xl sm:text-3xl font-bold text-[#0B1026] dark:text-white">
-                Payment links, products &amp; QR codes
-              </h1>
+              <div>
+                <h1 className="font-display text-xl sm:text-3xl font-bold text-[#0B1026] dark:text-white">
+                  Payment links, customization &amp; QR
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                  Customize how your payment link looks to buyers, set total ticket stock, and manage privacy.
+                </p>
+              </div>
               {canManageCampaigns ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const defaultItemType: CampaignItemType =
-                      org.category === 'event'
-                        ? 'ticket'
-                        : org.category === 'landlord'
-                        ? 'unit_rent'
-                        : 'collection';
-                    setUnitsDraftText('A-101, A-102, B-201, B-202');
-                    setEditingCamp({
-                      title: '',
-                      categoryLabel:
-                        org.category === 'landlord'
-                          ? 'Monthly Rent'
-                          : org.category === 'event'
-                          ? 'Event Ticket'
-                          : org.category === 'church'
-                          ? 'Project'
-                          : 'Product',
-                      itemType: defaultItemType,
-                      summary: '',
-                      description: '',
-                      imageUrl: '/images/hero-qr.jpg',
-                      imageUrls: ['/images/hero-qr.jpg'],
-                      pricingMode: defaultItemType === 'ticket' || defaultItemType === 'unit_rent' ? 'fixed' : 'flexible',
-                      unitAmountKes: defaultItemType === 'ticket' ? 1500 : defaultItemType === 'unit_rent' ? 18000 : 1000,
-                      goalAmountKes: 200000,
-                      listedOnPublicEvents: defaultItemType === 'ticket',
-                      eventVenue: '',
-                      eventDateIso: '',
-                      published: true,
-                    });
-                  }}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer shadow-sm shrink-0"
-                >
-                  <Plus className="w-4 h-4" />
-                  New Link / Ticket / Unit Roll
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkPreview(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-semibold cursor-pointer shrink-0"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    Preview Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultItemType: CampaignItemType =
+                        org.category === 'event'
+                          ? 'ticket'
+                          : org.category === 'landlord'
+                          ? 'unit_rent'
+                          : 'collection';
+                      setUnitsDraftText('A-101, A-102, B-201, B-202');
+                      setEditingCamp({
+                        title: '',
+                        categoryLabel:
+                          org.category === 'landlord'
+                            ? 'Monthly Rent'
+                            : org.category === 'event'
+                            ? 'Event Ticket'
+                            : org.category === 'church'
+                            ? 'Project'
+                            : 'Product',
+                        itemType: defaultItemType,
+                        summary: '',
+                        description: '',
+                        imageUrl: '/images/hero-qr.jpg',
+                        imageUrls: ['/images/hero-qr.jpg'],
+                        pricingMode: defaultItemType === 'ticket' || defaultItemType === 'unit_rent' ? 'fixed' : 'flexible',
+                        unitAmountKes: defaultItemType === 'ticket' ? 1500 : defaultItemType === 'unit_rent' ? 18000 : 1000,
+                        goalAmountKes: 0,
+                        ticketCapacity: defaultItemType === 'ticket' ? 200 : undefined,
+                        listedOnPublicEvents: defaultItemType === 'ticket',
+                        eventVenue: '',
+                        eventDateIso: '',
+                        published: true,
+                      });
+                    }}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold cursor-pointer shadow-sm shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    New Link / Ticket / Unit Roll
+                  </button>
+                </div>
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/10 px-3 py-1.5 rounded-xl w-fit">
                   <Lock className="w-3.5 h-3.5" />
@@ -2259,6 +2655,196 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 </span>
               )}
             </div>
+
+            {/* Public Link Customization & Privacy Studio */}
+            <form
+              onSubmit={handleSaveAppearance}
+              className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#0B1026] dark:text-white flex items-center gap-2">
+                    <Palette className="w-4 h-4 text-[#2563EB]" />
+                    Customize your public payment link
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Pick your accent theme, layout style, cover banner, and choose whether money totals remain private in Analytics.
+                  </p>
+                </div>
+                <span className="font-mono-num text-[11px] px-2.5 py-1 rounded-lg bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                  /c/{org.slug}
+                </span>
+              </div>
+
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {/* Brand Color Picker */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-[#0B1026] dark:text-white">
+                    Brand accent color
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {BRAND_COLOR_PRESETS.map((preset) => {
+                      const active = brandColorDraft.toUpperCase() === preset.hex.toUpperCase();
+                      return (
+                        <button
+                          key={preset.hex}
+                          type="button"
+                          disabled={!canEditSettings}
+                          title={preset.name}
+                          aria-label={`Select ${preset.name}`}
+                          onClick={() => setBrandColorDraft(preset.hex)}
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-transform cursor-pointer ${
+                            active ? 'ring-2 ring-offset-2 ring-[#0B1026] dark:ring-white scale-105' : 'opacity-90 hover:opacity-100'
+                          }`}
+                          style={{ backgroundColor: preset.hex }}
+                        >
+                          {active && <Check className="w-3.5 h-3.5 text-white" />}
+                        </button>
+                      );
+                    })}
+                    <input
+                      type="color"
+                      disabled={!canEditSettings}
+                      value={brandColorDraft}
+                      onChange={(e) => setBrandColorDraft(e.target.value.toUpperCase())}
+                      aria-label="Custom accent hex color"
+                      className="w-8 h-7 rounded-lg border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                {/* Layout Style Selector */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-[#0B1026] dark:text-white">
+                    Page layout style
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'classic', label: 'Classic' },
+                        { id: 'spotlight', label: 'Spotlight' },
+                        { id: 'minimal', label: 'Minimal' },
+                      ] as Array<{ id: PublicLinkStyle; label: string }>
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        disabled={!canEditSettings}
+                        onClick={() => setLinkStyleDraft(s.id)}
+                        className={`py-2 px-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                          linkStyleDraft === s.id
+                            ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA]'
+                            : 'border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Privacy Toggle */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-[#0B1026] dark:text-white">
+                    Collected money visibility
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!canEditSettings}
+                    onClick={() => {
+                      const next = !showPublicTotalsDraft;
+                      setShowPublicTotalsDraft(next);
+                      if (!next) setShowPublicExpensesDraft(false);
+                    }}
+                    className={`w-full px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                      showPublicTotalsDraft
+                        ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB] dark:text-[#60A5FA]'
+                        : 'border-[#0D9488]/40 bg-[#0D9488]/10 text-[#0F766E] dark:text-[#2DD4BF]'
+                    }`}
+                  >
+                    <span className="truncate">
+                      {showPublicTotalsDraft ? 'Public KES Totals Shown' : 'Private (Analytics Only)'}
+                    </span>
+                    {showPublicTotalsDraft ? <Eye className="w-3.5 h-3.5 shrink-0" /> : <EyeOff className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                </div>
+
+                {/* Tagline & Location */}
+                <input
+                  value={taglineDraft}
+                  disabled={!canEditSettings}
+                  onChange={(e) => setTaglineDraft(e.target.value)}
+                  placeholder="Headline tagline shown under your name"
+                  className={`sm:col-span-2 ${inputClass}`}
+                />
+                <input
+                  value={locationDraft}
+                  disabled={!canEditSettings}
+                  onChange={(e) => setLocationDraft(e.target.value)}
+                  placeholder="City / Location (e.g. Westlands, Nairobi)"
+                  className={inputClass}
+                />
+
+                {/* Cover Banner Picker + Upload */}
+                <div className="sm:col-span-2 lg:col-span-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-xs font-bold text-[#0B1026] dark:text-white mr-1">
+                      Header Cover:
+                    </span>
+                    {COVER_BANNER_PRESETS.map((preset) => {
+                      const selected = (heroImageDraft || '') === preset.url;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          disabled={!canEditSettings}
+                          onClick={() => setHeroImageDraft(preset.url)}
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            selected
+                              ? 'border-[#2563EB] bg-[#2563EB]/12 text-[#2563EB] dark:text-[#60A5FA]'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F1629] text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {canEditSettings && (
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA] cursor-pointer shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingHeroBanner ? 'Uploading...' : 'Upload Banner'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        disabled={uploadingHeroBanner}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void handleHeroBannerUpload(file);
+                          e.currentTarget.value = '';
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              {canEditSettings && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Your brand color &amp; cover banner automatically style your public link, preview, and QR posters.
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={savingAppearance}
+                    className="px-4 py-2 rounded-xl bg-[#0B1026] dark:bg-[#2563EB] hover:opacity-95 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                  >
+                    {savingAppearance ? 'Saving...' : 'Save Customization'}
+                  </button>
+                </div>
+              )}
+            </form>
 
             {editingCamp && canManageCampaigns && (
               <form
@@ -2351,20 +2937,22 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       className={`${inputClass} font-mono-num`}
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                      Target Goal (KES, 0 to hide)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={editingCamp.goalAmountKes || 0}
-                      onChange={(e) =>
-                        setEditingCamp({ ...editingCamp, goalAmountKes: Number(e.target.value) })
-                      }
-                      className={`${inputClass} font-mono-num`}
-                    />
-                  </div>
+                  {showPublicTotalsDraft && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Public Target Goal (KES, 0 to hide)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={editingCamp.goalAmountKes || 0}
+                        onChange={(e) =>
+                          setEditingCamp({ ...editingCamp, goalAmountKes: Number(e.target.value) })
+                        }
+                        className={`${inputClass} font-mono-num`}
+                      />
+                    </div>
+                  )}
 
                   {editingCamp.itemType === 'ticket' && (
                     <>
@@ -2398,7 +2986,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                         </div>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                            Ticket Capacity
+                            Total Tickets Available (e.g. 200)
                           </label>
                           <input
                             type="number"
@@ -2410,7 +2998,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                                 ticketCapacity: e.target.value ? Number(e.target.value) : undefined,
                               })
                             }
-                            placeholder="Unlimited"
+                            placeholder="e.g. 200 (Unlimited if blank)"
                             className={`${inputClass} font-mono-num`}
                           />
                         </div>
@@ -2539,8 +3127,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {campaigns.map((c) => {
+                const cap = c.ticketCapacity || 0;
+                const sold = c.ticketsSold || 0;
+                const seatsLeft = cap > 0 ? (c.ticketsRemaining ?? Math.max(0, cap - sold)) : null;
                 const pct =
-                  c.goalAmountKes > 0
+                  c.itemType === 'ticket' && cap > 0
+                    ? Math.min(100, Math.round((seatsLeft! / cap) * 100))
+                    : c.goalAmountKes > 0
                     ? Math.min(100, Math.round((c.raisedAmountKes / c.goalAmountKes) * 100))
                     : 0;
                 return (
@@ -2570,17 +3163,43 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white mt-0.5 break-words">
                         {c.title}
                       </h3>
+                      {c.itemType === 'ticket' && (c.eventDateIso || c.eventVenue) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          {c.eventDateIso && (
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />
+                              {new Date(c.eventDateIso).toLocaleDateString('en-KE', {
+                                month: 'short',
+                                day: 'numeric',
+                                year: 'numeric',
+                              })}
+                            </span>
+                          )}
+                          {c.eventVenue && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                              {c.eventVenue}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <p className="font-mono-num text-xs text-slate-600 dark:text-slate-300 mt-2">
                         {c.itemType === 'ticket'
-                          ? `${c.ticketsSold || 0} tickets issued · ${formatKes(c.raisedAmountKes)}`
-                          : `${formatKes(c.raisedAmountKes)} / ${formatKes(c.goalAmountKes)} (${pct}%)`}
+                          ? cap > 0
+                            ? `${seatsLeft} of ${cap} tickets left · ${sold} sold (${formatKes(c.raisedAmountKes)})`
+                            : `${sold} passes issued · ${formatKes(c.raisedAmountKes)}`
+                          : c.goalAmountKes > 0
+                          ? `${formatKes(c.raisedAmountKes)} / ${formatKes(c.goalAmountKes)} (${pct}%)`
+                          : `Collected (Analytics): ${formatKes(c.raisedAmountKes)}`}
                       </p>
-                      <div className="mt-2 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0D9488]"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
+                      {(c.itemType === 'ticket' ? cap > 0 : c.goalAmountKes > 0) && (
+                        <div className="mt-2 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#0D9488]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
                       <div className="mt-4 flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                         <button
                           type="button"
@@ -3551,7 +4170,6 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 >
                   <option value="till">Buy Goods Till</option>
                   <option value="paybill">Paybill</option>
-                  <option value="bank">Bank Account</option>
                 </select>
                 <input
                   value={destShortCodeDraft}
@@ -3560,7 +4178,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   placeholder="Till / Paybill number"
                   className={`${inputClass} font-mono-num`}
                 />
-                {destTypeDraft !== 'till' && (
+                {destTypeDraft === 'paybill' && (
                   <input
                     value={destAccountDraft}
                     disabled={!canEditDestination}
@@ -3583,36 +4201,65 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                   type="submit"
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#0B1026] dark:bg-[#2563EB] text-white text-sm font-semibold cursor-pointer"
                 >
-                  Update Settlement Account
+                  Update Payout Number
                 </button>
               )}
             </form>
 
             <div className="bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-6 space-y-5">
-              {/* Public Expenses Toggle */}
+              {/* Public Money Totals Privacy Toggle (OFF by default) */}
               <div className="flex items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
                 <div className="min-w-0">
                   <h2 className="font-display text-base sm:text-lg font-bold text-[#0B1026] dark:text-white">
-                    Show net balance publicly
+                    Show collected money totals publicly
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Display Total Raised, Expenses, and Net Remaining cards on your public QR page for extra trust.
+                    Off by default for your privacy. Turn this on only if you want visitors to see total KES raised, goal progress bars, and recent payment amounts.
                   </p>
                 </div>
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={showPublicExpensesDraft}
-                  aria-label="Show net balance publicly"
+                  aria-checked={showPublicTotalsDraft}
+                  aria-label="Show collected money totals publicly"
                   disabled={!canEditSettings}
-                  onClick={() => setShowPublicExpensesDraft((v) => !v)}
+                  onClick={() => setShowPublicTotalsDraft((v) => !v)}
                   className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
-                    showPublicExpensesDraft ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-slate-700'
+                    showPublicTotalsDraft ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-slate-700'
                   } ${canEditSettings ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
                 >
                   <span
                     className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                      showPublicExpensesDraft ? 'translate-x-6' : 'translate-x-1'
+                      showPublicTotalsDraft ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Public Expenses Toggle (available when public totals are enabled) */}
+              <div className={`flex items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800 ${showPublicTotalsDraft ? '' : 'opacity-50'}`}>
+                <div className="min-w-0">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#0B1026] dark:text-white">
+                    Show expenses &amp; net balance publicly
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Display Total Raised, Expenses, and Net Remaining cards on your public page (requires public totals turned on above).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showPublicTotalsDraft && showPublicExpensesDraft}
+                  aria-label="Show expenses and net balance publicly"
+                  disabled={!canEditSettings || !showPublicTotalsDraft}
+                  onClick={() => setShowPublicExpensesDraft((v) => !v)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                    showPublicTotalsDraft && showPublicExpensesDraft ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-slate-700'
+                  } ${canEditSettings && showPublicTotalsDraft ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      showPublicTotalsDraft && showPublicExpensesDraft ? 'translate-x-6' : 'translate-x-1'
                     }`}
                   />
                 </button>
@@ -3678,6 +4325,27 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
           campaign={qrModalCamp || undefined}
           shareUrl={shareUrl}
           onClose={() => setQrModalCamp(undefined)}
+        />
+      )}
+
+      {showLinkPreview && (
+        <PublicLinkPreview
+          org={org}
+          campaigns={campaigns}
+          shareUrl={shareUrl}
+          onClose={() => setShowLinkPreview(false)}
+          onOpenLive={() => {
+            setShowLinkPreview(false);
+            onNavigate({ name: 'publicOrg', slug: org.slug });
+          }}
+          onOpenSettings={() => {
+            setShowLinkPreview(false);
+            if (isPlanActive) setTab('settings');
+          }}
+          onCustomizeAppearance={() => {
+            setShowLinkPreview(false);
+            if (isPlanActive) setTab('campaigns');
+          }}
         />
       )}
 
