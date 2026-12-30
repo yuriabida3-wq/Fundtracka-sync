@@ -10,10 +10,27 @@ export type LedgerEntryType =
   | 'plan_fee'
   | 'adjustment';
 export type IntegrationMode = 'nagato' | 'direct' | 'sandbox';
-export type CampaignItemType = 'collection' | 'ticket' | 'unit_rent';
+export type CampaignItemType = 'collection' | 'ticket' | 'unit_rent' | 'product';
 export type TicketStatus = 'valid' | 'used' | 'voided';
 export type TransactionKind = 'campaign_payment' | 'wallet_topup' | 'plan_payment';
 export type PublicLinkStyle = 'classic' | 'minimal' | 'spotlight';
+export type FulfillmentMode = 'pickup' | 'delivery';
+export type FulfillmentStatus =
+  | 'pending'
+  | 'preparing'
+  | 'ready_for_pickup'
+  | 'out_for_delivery'
+  | 'completed';
+
+export interface OrderItem {
+  campaignId: string;
+  title: string;
+  sku?: string;
+  unitPriceKes: number;
+  quantity: number;
+  lineTotalKes: number;
+  imageUrl?: string;
+}
 
 export interface PlatformBillingChannel {
   channelType: DestinationType;
@@ -92,6 +109,12 @@ export interface Organization {
   showPublicTotals?: boolean;
   walletBalanceKes: number;
   lowBalanceThresholdKes: number;
+  storePickupEnabled?: boolean;
+  storePickupAddress?: string;
+  storePickupHours?: string;
+  storeDeliveryEnabled?: boolean;
+  storeDeliveryFeeKes?: number;
+  storeDeliveryArea?: string;
   destination: PaymentDestination;
   createdAtMs: number;
 }
@@ -123,6 +146,12 @@ export interface PublicOrganization {
   pausedReason?: 'setup' | 'trial_expired' | 'past_due';
   trialActive?: boolean;
   trialEndsAtMs?: number;
+  storePickupEnabled?: boolean;
+  storePickupAddress?: string;
+  storePickupHours?: string;
+  storeDeliveryEnabled?: boolean;
+  storeDeliveryFeeKes?: number;
+  storeDeliveryArea?: string;
   destination: PublicDestination;
   createdAtMs: number;
 }
@@ -166,6 +195,12 @@ export interface Campaign {
   ticketCapacity?: number;
   ticketsSold?: number;
   ticketsRemaining?: number;
+  sku?: string;
+  stockQuantity?: number;
+  stockSold?: number;
+  stockRemaining?: number;
+  allowPickup?: boolean;
+  allowDelivery?: boolean;
   createdAtMs: number;
 }
 
@@ -243,6 +278,18 @@ export interface Transaction {
   quantity?: number;
   isTicketPurchase?: boolean;
   ticketIds?: string[];
+  isProductOrder?: boolean;
+  orderItems?: OrderItem[];
+  subtotalKes?: number;
+  deliveryFeeKes?: number;
+  fulfillmentMode?: FulfillmentMode;
+  deliveryAddress?: string;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  deliveryPlaceId?: string;
+  deliveryNotes?: string;
+  fulfillmentStatus?: FulfillmentStatus;
+  fulfillmentUpdatedAtMs?: number;
   grossAmountKes: number;
   payheroBaseFeeKes: number;
   markupPercent: number;

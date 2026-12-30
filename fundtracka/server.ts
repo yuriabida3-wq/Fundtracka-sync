@@ -42,6 +42,7 @@ import {
   evaluateCoupon,
   finalizeTransactionPaid,
   findTransactionByReference,
+  getAvailableProductStock,
   getAvailableTicketSeats,
   getCampaignById,
   getDatabaseHealth,
@@ -91,6 +92,7 @@ import {
   shutdownStore,
   startOrExtendOrgTrial,
   updateOrganization,
+  updateOrderFulfillmentStatus,
   updateOrgDestination,
   updateOrgMemberPermissions,
   updatePlatformBillingChannel,
@@ -101,6 +103,7 @@ import {
   verifyEmailOtp,
   voidEventTicket,
 } from './server/store';
+import type { FulfillmentMode, FulfillmentStatus, OrderItem } from './src/types/fundtracka';
 import {
   calculateStkFeeBreakdown,
   isValidKenyanPhone,
@@ -336,6 +339,13 @@ function buildDynamicHtml(
             ticketsRemaining: seats.remaining ?? Math.max(0, c.ticketCapacity - (c.ticketsSold || 0)),
           };
         }
+        if (c.itemType === 'product' && typeof c.stockQuantity === 'number') {
+          const stock = getAvailableProductStock(c.id);
+          return {
+            ...base,
+            stockRemaining: stock.remaining ?? Math.max(0, c.stockQuantity - (c.stockSold || 0)),
+          };
+        }
         return base;
       })
     : [];
@@ -530,7 +540,7 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -818,6 +828,13 @@ async function startServer() {
           ticketsRemaining: seats.remaining ?? Math.max(0, c.ticketCapacity - (c.ticketsSold || 0)),
         };
       }
+      if (c.itemType === 'product' && typeof c.stockQuantity === 'number') {
+        const stock = getAvailableProductStock(c.id);
+        return {
+          ...base,
+          stockRemaining: stock.remaining ?? Math.max(0, c.stockQuantity - (c.stockSold || 0)),
+        };
+      }
       return base;
     });
 
@@ -850,11 +867,26 @@ async function startServer() {
     });
   });
 
-  /* ---------- Public Checkout & STK Push (plus Ticket QR Pass Issuance) ---------- */
+  /* ---------- Public Checkout & STK Push (plus Ticket QR Pass Issuance & Product Cart Orders) ---------- */
   api.post(
     '/payments/initiate',
     asyncRoute(async (req, res) => {
-      const { orgSlug, campaignId, amountKes, payerName, payerPhone, unitRef, quantity } = req.body || {};
+      const {
+        orgSlug,
+        campaignId,
+        amountKes,
+        payerName,
+        payerPhone,
+        unitRef,
+        quantity,
+        orderItems: rawOrderItems,
+        fulfillmentMode: rawFulfillmentMode,
+        deliveryAddress: rawDeliveryAddress,
+        deliveryLat: rawDeliveryLat,
+        deliveryLng: rawDeliveryLng,
+        deliveryPlaceId: rawDeliveryPlaceId,
+        deliveryNotes: rawDeliveryNotes,
+      } = req.body || {};
       const org = getOrganizationBySlug(String(orgSlug || ''));
       if (!org) {
         res.status(404).json({ error: 'Organization not found.' });
@@ -869,13 +901,205 @@ async function startServer() {
         res.status(liveState.pausedReason === 'trial_expired' ? 402 : 403).json({ error: msg });
         return;
       }
-      const campaign = getCampaignById(String(campaignId || ''));
-      if (!campaign || campaign.orgId !== org.id || !campaign.published) {
-        res.status(404).json({ error: 'Campaign not found or unpublished.' });
+
+      const hasMultiItems = Array.isArray(rawOrderItems) && rawOrderItems.length > 0;
+      let campaign = hasMultiItems ? undefined : getCampaignById(String(campaignId || ''));
+      let isProductOrder = false;
+      let validatedOrderItems: OrderItem[] | undefined;
+      let subtotalKes = 0;
+      let deliveryFeeKes = 0;
+      let fulfillmentMode: FulfillmentMode | undefined;
+      let deliveryAddress: string | undefined;
+      let deliveryLat: number | undefined;
+      let deliveryLng: number | undefined;
+      let deliveryPlaceId: string | undefined;
+      let deliveryNotes: string | undefined;
+
+      if (hasMultiItems) {
+        if (rawOrderItems.length > 25) {
+          res.status(400).json({ error: 'Order cannot contain more than 25 distinct products.' });
+          return;
+        }
+        isProductOrder = true;
+        const merged = new Map<string, number>();
+        for (const row of rawOrderItems) {
+          const cid = String(row?.campaignId || '').trim();
+          const q = Math.round(Number(row?.quantity || 0));
+          if (!cid || !Number.isInteger(q) || q < 1 || q > 50) {
+            res.status(400).json({ error: 'Each product order item must include a valid quantity (1–50).' });
+            return;
+          }
+          merged.set(cid, Math.min(50, (merged.get(cid) || 0) + q));
+        }
+
+        const built: OrderItem[] = [];
+        let allowPickupAll = org.storePickupEnabled ?? true;
+        let allowDeliveryAll = org.storeDeliveryEnabled ?? true;
+        for (const [cid, q] of merged.entries()) {
+          const prod = getCampaignById(cid);
+          if (!prod || prod.orgId !== org.id || !prod.published || prod.itemType !== 'product') {
+            res.status(404).json({ error: 'One or more products in your bag are no longer available.' });
+            return;
+          }
+          if (typeof prod.stockQuantity === 'number') {
+            const stock = getAvailableProductStock(prod.id);
+            if (stock.remaining !== null && q > stock.remaining) {
+              res.status(409).json({
+                error:
+                  stock.remaining === 0
+                    ? `${prod.title} is currently out of stock.`
+                    : `Only ${stock.remaining} left in stock for ${prod.title}.`,
+              });
+              return;
+            }
+          }
+          if (prod.allowPickup === false) allowPickupAll = false;
+          if (prod.allowDelivery === false) allowDeliveryAll = false;
+          const unitPrice = Math.max(0, Math.round(prod.unitAmountKes));
+          if (unitPrice < 1) {
+            res.status(400).json({ error: `${prod.title} does not have a valid price set.` });
+            return;
+          }
+          const lineTotal = unitPrice * q;
+          subtotalKes += lineTotal;
+          built.push({
+            campaignId: prod.id,
+            title: prod.title,
+            sku: prod.sku,
+            unitPriceKes: unitPrice,
+            quantity: q,
+            lineTotalKes: lineTotal,
+            imageUrl: prod.imageUrl,
+          });
+          if (!campaign) campaign = prod;
+        }
+        validatedOrderItems = built;
+        if (rawFulfillmentMode !== 'pickup' && rawFulfillmentMode !== 'delivery') {
+          res.status(400).json({ error: 'Choose either Pickup or Delivery for your order.' });
+          return;
+        }
+        fulfillmentMode = rawFulfillmentMode;
+        if (fulfillmentMode === 'pickup' && !allowPickupAll) {
+          res.status(400).json({ error: 'Store pickup is not enabled for one or more items in your bag.' });
+          return;
+        }
+        if (fulfillmentMode === 'delivery' && !allowDeliveryAll) {
+          res.status(400).json({ error: 'Delivery is not enabled for one or more items in your bag.' });
+          return;
+        }
+        if (fulfillmentMode === 'delivery') {
+          const cleanAddr = String(rawDeliveryAddress || '').trim().slice(0, 240);
+          if (cleanAddr.length < 3) {
+            res.status(400).json({ error: 'Enter your delivery address or select a location on Google Maps.' });
+            return;
+          }
+          deliveryAddress = cleanAddr;
+          deliveryFeeKes = Math.max(0, Math.round(org.storeDeliveryFeeKes ?? 0));
+          const hasLat = rawDeliveryLat !== undefined && rawDeliveryLat !== null && rawDeliveryLat !== '';
+          const hasLng = rawDeliveryLng !== undefined && rawDeliveryLng !== null && rawDeliveryLng !== '';
+          if (hasLat || hasLng) {
+            const lat = Number(rawDeliveryLat);
+            const lng = Number(rawDeliveryLng);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+              res.status(400).json({ error: 'Invalid delivery map coordinates.' });
+              return;
+            }
+            deliveryLat = Number(lat.toFixed(6));
+            deliveryLng = Number(lng.toFixed(6));
+          }
+          if (rawDeliveryPlaceId) {
+            deliveryPlaceId = String(rawDeliveryPlaceId).trim().slice(0, 160) || undefined;
+          }
+        }
+        if (rawDeliveryNotes) {
+          deliveryNotes = String(rawDeliveryNotes).trim().slice(0, 240) || undefined;
+        }
+      } else {
+        if (!campaign || campaign.orgId !== org.id || !campaign.published) {
+          res.status(404).json({ error: 'Campaign not found or unpublished.' });
+          return;
+        }
+        if (campaign.itemType === 'product') {
+          isProductOrder = true;
+          const q = Math.max(1, Math.min(50, Math.round(Number(quantity) || 1)));
+          if (typeof campaign.stockQuantity === 'number') {
+            const stock = getAvailableProductStock(campaign.id);
+            if (stock.remaining !== null && q > stock.remaining) {
+              res.status(409).json({
+                error:
+                  stock.remaining === 0
+                    ? `${campaign.title} is currently out of stock.`
+                    : `Only ${stock.remaining} left in stock for ${campaign.title}.`,
+              });
+              return;
+            }
+          }
+          const unitPrice = Math.max(0, Math.round(campaign.unitAmountKes));
+          subtotalKes = unitPrice * q;
+          validatedOrderItems = [
+            {
+              campaignId: campaign.id,
+              title: campaign.title,
+              sku: campaign.sku,
+              unitPriceKes: unitPrice,
+              quantity: q,
+              lineTotalKes: subtotalKes,
+              imageUrl: campaign.imageUrl,
+            },
+          ];
+          const requestedMode: FulfillmentMode =
+            rawFulfillmentMode === 'delivery' ? 'delivery' : 'pickup';
+          const pickupOk = (org.storePickupEnabled ?? true) && campaign.allowPickup !== false;
+          const deliveryOk = (org.storeDeliveryEnabled ?? true) && campaign.allowDelivery !== false;
+          if (requestedMode === 'delivery') {
+            if (!deliveryOk) {
+              res.status(400).json({ error: 'Delivery is not enabled for this product.' });
+              return;
+            }
+            const cleanAddr = String(rawDeliveryAddress || '').trim().slice(0, 240);
+            if (cleanAddr.length < 3) {
+              res.status(400).json({ error: 'Enter your delivery address or select a location on Google Maps.' });
+              return;
+            }
+            deliveryAddress = cleanAddr;
+            deliveryFeeKes = Math.max(0, Math.round(org.storeDeliveryFeeKes ?? 0));
+            const hasLat = rawDeliveryLat !== undefined && rawDeliveryLat !== null && rawDeliveryLat !== '';
+            const hasLng = rawDeliveryLng !== undefined && rawDeliveryLng !== null && rawDeliveryLng !== '';
+            if (hasLat || hasLng) {
+              const lat = Number(rawDeliveryLat);
+              const lng = Number(rawDeliveryLng);
+              if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+                res.status(400).json({ error: 'Invalid delivery map coordinates.' });
+                return;
+              }
+              deliveryLat = Number(lat.toFixed(6));
+              deliveryLng = Number(lng.toFixed(6));
+            }
+            if (rawDeliveryPlaceId) {
+              deliveryPlaceId = String(rawDeliveryPlaceId).trim().slice(0, 160) || undefined;
+            }
+          } else if (!pickupOk) {
+            res.status(400).json({ error: 'Store pickup is not enabled for this product.' });
+            return;
+          }
+          fulfillmentMode = requestedMode;
+          if (rawDeliveryNotes) {
+            deliveryNotes = String(rawDeliveryNotes).trim().slice(0, 240) || undefined;
+          }
+        }
+      }
+
+      if (!campaign) {
+        res.status(404).json({ error: 'Item not found.' });
         return;
       }
-      const isTicket = campaign.itemType === 'ticket';
-      const qty = isTicket ? Math.max(1, Math.min(10, Math.round(Number(quantity) || 1))) : 1;
+
+      const isTicket = !isProductOrder && campaign.itemType === 'ticket';
+      const qty = isTicket
+        ? Math.max(1, Math.min(10, Math.round(Number(quantity) || 1)))
+        : isProductOrder && validatedOrderItems
+        ? validatedOrderItems.reduce((s, item) => s + item.quantity, 0)
+        : 1;
       if (isTicket && campaign.ticketCapacity) {
         const seats = getAvailableTicketSeats(campaign.id);
         if (seats.remaining !== null && qty > seats.remaining) {
@@ -890,7 +1114,9 @@ async function startServer() {
       }
 
       const isFreeTicket = isTicket && campaign.unitAmountKes === 0;
-      const cleanAmount = isFreeTicket
+      const cleanAmount = isProductOrder
+        ? Math.round(subtotalKes + deliveryFeeKes)
+        : isFreeTicket
         ? 0
         : campaign.pricingMode === 'fixed' && campaign.unitAmountKes > 0
         ? Math.round(campaign.unitAmountKes * qty)
@@ -946,6 +1172,20 @@ async function startServer() {
         quantity: qty,
         amountKes: cleanAmount,
         mode: cfg.paymentMode,
+        ...(isProductOrder
+          ? {
+              isProductOrder: true,
+              orderItems: validatedOrderItems,
+              subtotalKes,
+              deliveryFeeKes,
+              fulfillmentMode,
+              deliveryAddress,
+              deliveryLat,
+              deliveryLng,
+              deliveryPlaceId,
+              deliveryNotes,
+            }
+          : {}),
       });
 
       // Free RSVP event tickets issue an instant verified single-use QR pass with zero fee!
@@ -1345,8 +1585,8 @@ async function startServer() {
           registeredAtMs: Date.now(),
         });
         updatedOrg = destRes?.org || null;
-        if (destRes?.trialJustStarted) {
-          void sendLifecycleWhatsApp('trial_live', destRes.org, { ownerName: created.user.name }).catch(() => undefined);
+        if (destRes?.trialJustStarted || Boolean(created.org.trialStartedAtMs)) {
+          void sendLifecycleWhatsApp('trial_live', destRes?.org || created.org, { ownerName: created.user.name }).catch(() => undefined);
         }
       } else {
         void sendLifecycleWhatsApp('welcome', created.org, { ownerName: created.user.name }).catch(() => undefined);
@@ -1528,6 +1768,12 @@ async function startServer() {
       'contactPhone',
       'contactEmail',
       'lowBalanceThresholdKes',
+      'storePickupEnabled',
+      'storePickupAddress',
+      'storePickupHours',
+      'storeDeliveryEnabled',
+      'storeDeliveryFeeKes',
+      'storeDeliveryArea',
     ]) {
       if (patch[key] !== undefined) allowedPatch[key] = patch[key];
     }
@@ -1774,6 +2020,45 @@ async function startServer() {
       return;
     }
     res.json({ ticket });
+  });
+
+  /* ---------- Store Order Fulfillment Status Management ---------- */
+  api.patch('/dashboard/orders/:txId/fulfillment', requireOrgAuth, (req, res) => {
+    if (!requireActivePlan(req.sessionOrgId!, res)) return;
+    const user = getOrgUserById(req.sessionUserId!);
+    if (
+      !user ||
+      user.permissions.readOnly ||
+      (!user.permissions.manageCampaigns &&
+        !user.permissions.manageWallet &&
+        user.role !== 'owner' &&
+        user.role !== 'director')
+    ) {
+      res.status(403).json({ error: 'You do not have permission to update order fulfillment status.' });
+      return;
+    }
+    const rawStatus = String(req.body?.status || '').trim();
+    const allowed: FulfillmentStatus[] = [
+      'pending',
+      'preparing',
+      'ready_for_pickup',
+      'out_for_delivery',
+      'completed',
+    ];
+    if (!allowed.includes(rawStatus as FulfillmentStatus)) {
+      res.status(400).json({ error: 'Invalid fulfillment status.' });
+      return;
+    }
+    const updated = updateOrderFulfillmentStatus(
+      req.sessionOrgId!,
+      String(req.params.txId || ''),
+      rawStatus as FulfillmentStatus
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    res.json({ transaction: updated });
   });
 
   // Team management (leader controls exact read-only / granular permissions)

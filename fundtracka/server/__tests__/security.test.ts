@@ -246,3 +246,227 @@ test('Nagato webhook HMAC verification supports new raw-body contract and legacy
     else process.env.NAGATO_WEBHOOK_SECRET = prevSecret;
   }
 });
+
+test('Signup with a Till/Paybill immediately activates the 7-day free trial while keeping wallet at KES 0', async () => {
+  await store.initStore();
+  const created = store.registerOrganizationAndOwner({
+    orgName: 'Kili Roasters Shop',
+    slug: 'kili-roasters-shop',
+    category: 'business',
+    ownerName: 'Njeri Wanjiku',
+    email: 'njeri@kiliroasters.ke',
+    phone: '0722000111',
+    password: 'password123',
+    destination: {
+      type: 'till',
+      providerName: 'Safaricom M-Pesa Buy Goods',
+      shortCode: '5488111',
+      accountName: 'Kili Roasters',
+      channelStatus: 'registered',
+    },
+  });
+
+  assert.equal(created.org.planStatus, 'trial');
+  assert.ok(typeof created.org.trialStartedAtMs === 'number');
+  assert.ok(typeof created.org.trialEndsAtMs === 'number');
+  assert.ok(created.org.trialEndsAtMs! > created.org.trialStartedAtMs!);
+  const trialDays = store.getPlatformSettings().trialDays ?? 7;
+  const approxMs = trialDays * 24 * 60 * 60 * 1000;
+  assert.ok(Math.abs(created.org.trialEndsAtMs! - created.org.trialStartedAtMs! - approxMs) < 5000);
+  assert.equal(created.org.walletBalanceKes, 0);
+
+  const pub = store.serializePublicOrganization(created.org);
+  assert.equal(pub.isLive, true);
+  assert.equal(pub.trialActive, true);
+});
+
+test('Storefront fulfillment settings clamp delivery fee and serialize publicly', async () => {
+  await store.initStore();
+  const org = store.getOrganizationBySlug('kili-roasters-shop');
+  assert.ok(org);
+
+  const updated = store.updateOrganization(org.id, {
+    storePickupEnabled: true,
+    storePickupAddress: 'Sarit Centre, Ground Floor, Westlands',
+    storePickupHours: 'Mon-Sat 9:00 AM - 6:00 PM',
+    storeDeliveryEnabled: true,
+    storeDeliveryFeeKes: 999999,
+    storeDeliveryArea: 'Nairobi & Environs',
+  });
+  assert.ok(updated);
+  assert.equal(updated.storeDeliveryFeeKes, 0);
+
+  const updatedNormal = store.updateOrganization(org.id, {
+    storeDeliveryFeeKes: 250,
+  });
+  assert.equal(updatedNormal?.storeDeliveryFeeKes, 250);
+
+  const pub = store.serializePublicOrganization(updatedNormal!);
+  assert.equal(pub.storePickupEnabled, true);
+  assert.equal(pub.storePickupAddress, 'Sarit Centre, Ground Floor, Westlands');
+  assert.equal(pub.storePickupHours, 'Mon-Sat 9:00 AM - 6:00 PM');
+  assert.equal(pub.storeDeliveryEnabled, true);
+  assert.equal(pub.storeDeliveryFeeKes, 250);
+  assert.equal(pub.storeDeliveryArea, 'Nairobi & Environs');
+});
+
+test('Product stock holds prevent overselling across multi-item orders and decrement on paid finalization', async () => {
+  await store.initStore();
+  const org = store.getOrganizationBySlug('kili-roasters-shop')!;
+  store.adjustOrgWallet(org.id, 1000, 'topup', 'E-commerce test float');
+
+  const beans = store.upsertCampaign(org.id, {
+    title: 'Single Origin Arabica 500g',
+    categoryLabel: 'Coffee',
+    itemType: 'product',
+    pricingMode: 'fixed',
+    unitAmountKes: 900,
+    sku: 'KILI-AR-500',
+    stockQuantity: 3,
+    allowPickup: true,
+    allowDelivery: true,
+    published: true,
+  });
+  const mug = store.upsertCampaign(org.id, {
+    title: 'Ceramic Pour-Over Mug',
+    categoryLabel: 'Accessories',
+    itemType: 'product',
+    pricingMode: 'fixed',
+    unitAmountKes: 600,
+    sku: 'KILI-MUG-01',
+    stockQuantity: 5,
+    allowPickup: true,
+    allowDelivery: true,
+    published: true,
+  });
+
+  const orderItems = [
+    {
+      campaignId: beans.id,
+      title: beans.title,
+      sku: beans.sku,
+      unitPriceKes: beans.unitAmountKes,
+      quantity: 2,
+      lineTotalKes: 1800,
+      imageUrl: beans.imageUrl,
+    },
+    {
+      campaignId: mug.id,
+      title: mug.title,
+      sku: mug.sku,
+      unitPriceKes: mug.unitAmountKes,
+      quantity: 1,
+      lineTotalKes: 600,
+      imageUrl: mug.imageUrl,
+    },
+  ];
+
+  const tx = store.createPendingTransaction({
+    org,
+    campaign: beans,
+    payerName: 'Kamau Buyer',
+    payerPhone: '254712345100',
+    amountKes: 2650,
+    mode: 'sandbox',
+    isProductOrder: true,
+    orderItems,
+    subtotalKes: 2400,
+    deliveryFeeKes: 250,
+    fulfillmentMode: 'delivery',
+    deliveryAddress: 'Kilimani, Ring Road, Nairobi',
+    deliveryLat: -1.2921,
+    deliveryLng: 36.782,
+    deliveryNotes: 'Call at main gate',
+  });
+
+  assert.equal(store.getAvailableProductStock(beans.id).remaining, 1);
+  assert.equal(store.getAvailableProductStock(mug.id).remaining, 4);
+
+  // Overselling beans should fail with 409
+  assert.throws(
+    () =>
+      store.createPendingTransaction({
+        org,
+        campaign: beans,
+        payerName: 'Second Buyer',
+        payerPhone: '254712345101',
+        amountKes: 1800,
+        mode: 'sandbox',
+        isProductOrder: true,
+        orderItems: [
+          {
+            campaignId: beans.id,
+            title: beans.title,
+            unitPriceKes: beans.unitAmountKes,
+            quantity: 2,
+            lineTotalKes: 1800,
+          },
+        ],
+        subtotalKes: 1800,
+        deliveryFeeKes: 0,
+        fulfillmentMode: 'pickup',
+      }),
+    /Only 1 left in stock/
+  );
+
+  const fin = store.finalizeTransactionPaid(tx.id, 'MPESA-ORD-1');
+  assert.ok(fin && !fin.capacityExceeded);
+  assert.equal(fin.tx.fulfillmentStatus, 'pending');
+  assert.equal(store.getCampaignById(beans.id)?.stockSold, 2);
+  assert.equal(store.getCampaignById(mug.id)?.stockSold, 1);
+  assert.equal(store.getAvailableProductStock(beans.id).remaining, 1);
+  assert.equal(store.getAvailableProductStock(mug.id).remaining, 4);
+});
+
+test('updateOrderFulfillmentStatus transitions product orders and rejects wrong org or non-product tx', async () => {
+  await store.initStore();
+  const org = store.getOrganizationBySlug('kili-roasters-shop')!;
+  const orderTx = store.listTransactions(org.id).find((t) => t.isProductOrder);
+  assert.ok(orderTx);
+
+  const preparing = store.updateOrderFulfillmentStatus(org.id, orderTx.id, 'preparing');
+  assert.equal(preparing?.fulfillmentStatus, 'preparing');
+  assert.ok(typeof preparing?.fulfillmentUpdatedAtMs === 'number');
+
+  const out = store.updateOrderFulfillmentStatus(org.id, orderTx.id, 'out_for_delivery');
+  assert.equal(out?.fulfillmentStatus, 'out_for_delivery');
+
+  const wrongOrg = store.updateOrderFulfillmentStatus('org_nonexistent', orderTx.id, 'completed');
+  assert.equal(wrongOrg, null);
+
+  const topupTx = store.createPendingWalletTopupTransaction({
+    org,
+    amountKes: 100,
+    payerName: 'Njeri',
+    payerPhone: '254722000111',
+    mode: 'sandbox',
+  });
+  const nonProduct = store.updateOrderFulfillmentStatus(org.id, topupTx.id, 'completed');
+  assert.equal(nonProduct, null);
+});
+
+test('SEO page for business store emits Product JSON-LD and keeps collected totals private', async () => {
+  await store.initStore();
+  const { buildSeoPage } = await import('../seoPages');
+  const org = store.getOrganizationBySlug('kili-roasters-shop')!;
+  const campaigns = store.listCampaigns(org.id, false);
+  const meta = buildSeoPage({
+    pathname: `/c/${org.slug}`,
+    query: {},
+    baseUrl: 'https://fundtracka.store',
+    settings: store.getPlatformSettings(),
+    org,
+    orgCampaigns: campaigns,
+  });
+
+  assert.equal(meta.statusCode, 200);
+  const jsonLdStr = JSON.stringify(meta.jsonLd ?? {});
+  assert.match(jsonLdStr, /"Product"/);
+  assert.match(jsonLdStr, /KILI-AR-500/);
+  assert.match(jsonLdStr, /InStock|LimitedAvailability/);
+  // Must not leak collected raised amount when showPublicTotals is false
+  assert.equal(org.showPublicTotals, false);
+  assert.doesNotMatch(meta.bodyHtml, /raised of/i);
+  assert.match(meta.bodyHtml, /1 in stock/i);
+});
+

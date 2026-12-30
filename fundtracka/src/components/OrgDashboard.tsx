@@ -20,6 +20,7 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  Package,
   Palette,
   Plus,
   Printer,
@@ -35,6 +36,7 @@ import {
   Tag,
   Ticket,
   Trash2,
+  Truck,
   Upload,
   Users,
   Wallet,
@@ -57,6 +59,7 @@ import {
   startDashboardNagatoSetupApi,
   topUpWalletApi,
   updateMemberPermissionsApi,
+  updateOrderFulfillmentApi,
   updateOrgDestinationApi,
   updateOrgSettingsApi,
   uploadCampaignImageApi,
@@ -68,6 +71,7 @@ import type {
   DestinationType,
   EventTicket,
   ExpenseRecord,
+  FulfillmentStatus,
   MemberPermissions,
   MemberRole,
   Organization,
@@ -141,19 +145,19 @@ const ACTION_PRESETS: ActionPreset[] = [
   },
   {
     key: 'orders',
-    title: 'Products & Counter Orders',
+    title: 'Online Store & Products',
     examples: 'Examples: Retail shops, boutiques, pharmacies, eateries',
     icon: ShoppingBag,
     orgCategory: 'business',
-    itemType: 'collection',
+    itemType: 'product',
     pricingMode: 'fixed',
-    defaultTitle: 'Order Payment',
-    defaultCategoryLabel: 'Orders',
+    defaultTitle: 'Featured Product',
+    defaultCategoryLabel: 'Shop',
     defaultAmount: 1500,
     defaultGoal: 0,
-    defaultSummary: 'Pay quickly at the counter or online via M-Pesa.',
+    defaultSummary: 'Order online with pickup or delivery (type address or pin on Google Maps).',
     defaultImage: '/images/hero-qr.jpg',
-    defaultPrompt: 'Order / Item Note',
+    defaultPrompt: 'Size / Color / Order Note (optional)',
   },
   {
     key: 'rent',
@@ -354,6 +358,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const [locationDraft, setLocationDraft] = useState('');
   const [uploadingHeroBanner, setUploadingHeroBanner] = useState(false);
   const [savingAppearance, setSavingAppearance] = useState(false);
+  const [storePickupEnabledDraft, setStorePickupEnabledDraft] = useState(true);
+  const [storePickupAddressDraft, setStorePickupAddressDraft] = useState('');
+  const [storePickupHoursDraft, setStorePickupHoursDraft] = useState('');
+  const [storeDeliveryEnabledDraft, setStoreDeliveryEnabledDraft] = useState(true);
+  const [storeDeliveryFeeDraft, setStoreDeliveryFeeDraft] = useState(0);
+  const [storeDeliveryAreaDraft, setStoreDeliveryAreaDraft] = useState('');
+  const [savingFulfillmentId, setSavingFulfillmentId] = useState<string | null>(null);
 
   // Public link preview & coupon state
   const [showLinkPreview, setShowLinkPreview] = useState(false);
@@ -435,6 +446,12 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
       setLinkStyleDraft(res.organization.linkStyle || 'classic');
       setTaglineDraft(res.organization.tagline || '');
       setLocationDraft(res.organization.location || '');
+      setStorePickupEnabledDraft(res.organization.storePickupEnabled ?? true);
+      setStorePickupAddressDraft(res.organization.storePickupAddress || '');
+      setStorePickupHoursDraft(res.organization.storePickupHours || '');
+      setStoreDeliveryEnabledDraft(res.organization.storeDeliveryEnabled ?? true);
+      setStoreDeliveryFeeDraft(res.organization.storeDeliveryFeeKes ?? 0);
+      setStoreDeliveryAreaDraft(res.organization.storeDeliveryArea || '');
       setPlanChoice(res.organization.planType || 'monthly_1200');
 
       if (!initialTabPicked) {
@@ -520,13 +537,18 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
   const filteredTxs = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
     return customerTxs.filter((t) => {
-      if (txCampaignFilter !== 'all' && t.campaignId !== txCampaignFilter) return false;
+      if (txCampaignFilter === '__orders__') {
+        if (!t.isProductOrder) return false;
+      } else if (txCampaignFilter !== 'all' && t.campaignId !== txCampaignFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         (t.payerName || '').toLowerCase().includes(q) ||
         (t.payerPhone || '').includes(q) ||
         (t.mpesaReceipt || '').toLowerCase().includes(q) ||
         (t.unitRef || '').toLowerCase().includes(q) ||
+        (t.deliveryAddress || '').toLowerCase().includes(q) ||
         (t.campaignTitle || '').toLowerCase().includes(q)
       );
     });
@@ -1050,11 +1072,30 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
         whatsappTemplate: waTemplateDraft,
         showPublicTotals: showPublicTotalsDraft,
         showPublicExpenses: showPublicTotalsDraft ? showPublicExpensesDraft : false,
+        storePickupEnabled: storePickupEnabledDraft,
+        storePickupAddress: storePickupAddressDraft.trim(),
+        storePickupHours: storePickupHoursDraft.trim(),
+        storeDeliveryEnabled: storeDeliveryEnabledDraft,
+        storeDeliveryFeeKes: Math.max(0, Math.round(Number(storeDeliveryFeeDraft) || 0)),
+        storeDeliveryArea: storeDeliveryAreaDraft.trim(),
       });
       setOrg(res.organization);
-      showToast('Workspace preferences saved.');
+      showToast('Workspace & store fulfillment preferences saved.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save preferences.');
+    }
+  };
+
+  const handleUpdateOrderFulfillment = async (txId: string, nextStatus: FulfillmentStatus) => {
+    setSavingFulfillmentId(txId);
+    try {
+      const res = await updateOrderFulfillmentApi(txId, nextStatus);
+      setTransactions((prev) => prev.map((t) => (t.id === txId ? res.transaction : t)));
+      showToast(`Order marked ${nextStatus.replaceAll('_', ' ')}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update order status.');
+    } finally {
+      setSavingFulfillmentId(null);
     }
   };
 
@@ -2862,13 +2903,19 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       setEditingCamp({
                         ...editingCamp,
                         itemType: nextType,
-                        pricingMode: nextType === 'ticket' ? 'fixed' : editingCamp.pricingMode || 'flexible',
+                        pricingMode:
+                          nextType === 'ticket' || nextType === 'product'
+                            ? 'fixed'
+                            : editingCamp.pricingMode || 'flexible',
                         listedOnPublicEvents: nextType === 'ticket' ? true : false,
+                        allowPickup: nextType === 'product' ? editingCamp.allowPickup ?? true : editingCamp.allowPickup,
+                        allowDelivery: nextType === 'product' ? editingCamp.allowDelivery ?? true : editingCamp.allowDelivery,
                       });
                     }}
                     className={inputClass}
                   >
-                    <option value="collection">Standard Link / Product / Offering</option>
+                    <option value="product">E-Commerce Product (Bag, Stock, Pickup/Delivery)</option>
+                    <option value="collection">Standard Link / Offering / Deposit</option>
                     <option value="ticket">Event Ticket (Single-Use QR + Cam Check-In)</option>
                     <option value="unit_rent">Landlord / Property Rent (House / Door List)</option>
                   </select>
@@ -2878,11 +2925,13 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     value={editingCamp.title || ''}
                     onChange={(e) => setEditingCamp({ ...editingCamp, title: e.target.value })}
                     placeholder={
-                      editingCamp.itemType === 'ticket'
+                      editingCamp.itemType === 'product'
+                        ? 'Product name (e.g. Arabica Coffee 500g)'
+                        : editingCamp.itemType === 'ticket'
                         ? 'Ticket tier (e.g. Early Bird, VIP Pass)'
                         : editingCamp.itemType === 'unit_rent'
                         ? 'Block / Tier (e.g. 2-Bedroom Units)'
-                        : 'Title (e.g. Roof Drive, Linen Dress)'
+                        : 'Title (e.g. Roof Drive, Booking Deposit)'
                     }
                     className={inputClass}
                   />
@@ -3034,6 +3083,71 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     </div>
                   )}
 
+                  {editingCamp.itemType === 'product' && (
+                    <div className="sm:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-3.5 space-y-3">
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Stock Quantity (blank = unlimited)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={editingCamp.stockQuantity ?? ''}
+                            onChange={(e) =>
+                              setEditingCamp({
+                                ...editingCamp,
+                                stockQuantity: e.target.value === '' ? undefined : Number(e.target.value),
+                              })
+                            }
+                            placeholder="e.g. 25"
+                            className={`${inputClass} font-mono-num`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            SKU / Product Code (optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={editingCamp.sku || ''}
+                            onChange={(e) =>
+                              setEditingCamp({ ...editingCamp, sku: e.target.value })
+                            }
+                            placeholder="e.g. COF-500G"
+                            className={`${inputClass} font-mono-num`}
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-4 text-xs text-[#0B1026] dark:text-slate-200">
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editingCamp.allowPickup !== false}
+                            onChange={(e) =>
+                              setEditingCamp({ ...editingCamp, allowPickup: e.target.checked })
+                            }
+                            className="rounded border-slate-300"
+                          />
+                          <Package className="w-3.5 h-3.5 text-[#0D9488]" />
+                          Allow store pickup
+                        </label>
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editingCamp.allowDelivery !== false}
+                            onChange={(e) =>
+                              setEditingCamp({ ...editingCamp, allowDelivery: e.target.checked })
+                            }
+                            className="rounded border-slate-300"
+                          />
+                          <Truck className="w-3.5 h-3.5 text-[#0D9488]" />
+                          Allow delivery (address / Google Maps)
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
                   {(() => {
                     const editImgs = getEditingImages(editingCamp);
                     return (
@@ -3158,7 +3272,16 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     </div>
                     <div className="p-4 sm:p-5 flex-1 flex flex-col min-w-0">
                       <p className="text-xs text-[#2563EB] dark:text-[#60A5FA] font-bold break-words">
-                        {c.categoryLabel} · {c.itemType === 'ticket' ? 'QR Ticket' : c.itemType === 'unit_rent' ? `${c.unitsList?.length || 0} Doors` : c.published ? 'Published' : 'Draft'}
+                        {c.categoryLabel} ·{' '}
+                        {c.itemType === 'product'
+                          ? `Product · ${formatKes(c.unitAmountKes)}`
+                          : c.itemType === 'ticket'
+                          ? 'QR Ticket'
+                          : c.itemType === 'unit_rent'
+                          ? `${c.unitsList?.length || 0} Doors`
+                          : c.published
+                          ? 'Published'
+                          : 'Draft'}
                       </p>
                       <h3 className="font-display text-lg font-bold text-[#0B1026] dark:text-white mt-0.5 break-words">
                         {c.title}
@@ -3184,7 +3307,9 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                         </div>
                       )}
                       <p className="font-mono-num text-xs text-slate-600 dark:text-slate-300 mt-2">
-                        {c.itemType === 'ticket'
+                        {c.itemType === 'product'
+                          ? `${typeof c.stockQuantity === 'number' ? `${c.stockRemaining ?? Math.max(0, c.stockQuantity - (c.stockSold || 0))} / ${c.stockQuantity} in stock` : 'Unlimited stock'} · ${c.stockSold || 0} sold (${formatKes(c.raisedAmountKes)})`
+                          : c.itemType === 'ticket'
                           ? cap > 0
                             ? `${seatsLeft} of ${cap} tickets left · ${sold} sold (${formatKes(c.raisedAmountKes)})`
                             : `${sold} passes issued · ${formatKes(c.raisedAmountKes)}`
@@ -3530,7 +3655,8 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 onChange={(e) => setTxCampaignFilter(e.target.value)}
                 className={inputClass}
               >
-                <option value="all">All payment items</option>
+                <option value="all">All payments &amp; orders</option>
+                <option value="__orders__">Store Orders Only (Pickup / Delivery)</option>
                 {campaigns.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.title}
@@ -3542,26 +3668,72 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
             {/* Mobile cards */}
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/70">
               {filteredTxs.map((tx) => (
-                <div key={tx.id} className="py-3 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[#0B1026] dark:text-white truncate">{tx.payerName}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num truncate">
-                      {tx.payerPhone}
-                      {tx.unitRef ? ` · ${tx.unitRef}` : ''}
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 truncate">{tx.campaignTitle}</p>
-                    <p className="text-[11px] font-mono-num text-slate-400 dark:text-slate-500 mt-0.5 truncate">
-                      Ref: {tx.mpesaReceipt || tx.reference} · Fee {formatKes(tx.totalWalletFeeKes, true)}
-                    </p>
+                <div key={tx.id} className="py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#0B1026] dark:text-white truncate">{tx.payerName}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-num truncate">
+                        {tx.payerPhone}
+                        {tx.unitRef ? ` · ${tx.unitRef}` : ''}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 truncate">{tx.campaignTitle}</p>
+                      {tx.isProductOrder && tx.orderItems && tx.orderItems.length > 0 && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 break-words">
+                          {tx.orderItems.map((i) => `${i.quantity}× ${i.title}`).join(', ')}
+                        </p>
+                      )}
+                      <p className="text-[11px] font-mono-num text-slate-400 dark:text-slate-500 mt-0.5 truncate">
+                        Ref: {tx.mpesaReceipt || tx.reference} · Fee {formatKes(tx.totalWalletFeeKes, true)}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-mono-num text-sm font-bold text-[#0B1026] dark:text-white">
+                        {formatKes(tx.grossAmountKes)}
+                      </p>
+                      <span className="inline-block mt-1 px-2 py-0.5 rounded-lg bg-[#0D9488]/10 text-[#0D9488] dark:text-[#2DD4BF] text-[10px] font-bold uppercase">
+                        {tx.status}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="font-mono-num text-sm font-bold text-[#0B1026] dark:text-white">
-                      {formatKes(tx.grossAmountKes)}
-                    </p>
-                    <span className="inline-block mt-1 px-2 py-0.5 rounded-lg bg-[#0D9488]/10 text-[#0D9488] dark:text-[#2DD4BF] text-[10px] font-bold uppercase">
-                      {tx.status}
-                    </span>
-                  </div>
+                  {tx.isProductOrder && (
+                    <div className="rounded-xl bg-[#F7F8FC] dark:bg-[#0B1122] border border-slate-200 dark:border-slate-700 p-2.5 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#0B1026] dark:text-white">
+                          {tx.fulfillmentMode === 'delivery' ? <Truck className="w-3.5 h-3.5 text-[#0D9488]" /> : <Package className="w-3.5 h-3.5 text-[#0D9488]" />}
+                          {tx.fulfillmentMode === 'delivery' ? 'Delivery' : 'Pickup'}
+                        </span>
+                        <select
+                          value={tx.fulfillmentStatus || 'pending'}
+                          disabled={!canManageCampaigns && !canManageWallet || savingFulfillmentId === tx.id}
+                          onChange={(e) => void handleUpdateOrderFulfillment(tx.id, e.target.value as FulfillmentStatus)}
+                          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F1629] px-2 py-1 text-[11px] font-semibold"
+                        >
+                          <option value="pending">Pending</option>
+                          <option value="preparing">Preparing</option>
+                          <option value="ready_for_pickup">Ready for pickup</option>
+                          <option value="out_for_delivery">Out for delivery</option>
+                          <option value="completed">Completed</option>
+                        </select>
+                      </div>
+                      {tx.fulfillmentMode === 'delivery' && tx.deliveryAddress && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 break-words">
+                          {tx.deliveryAddress}
+                          {tx.deliveryNotes ? ` · ${tx.deliveryNotes}` : ''}
+                        </p>
+                      )}
+                      {typeof tx.deliveryLat === 'number' && typeof tx.deliveryLng === 'number' && (
+                        <a
+                          href={`https://www.google.com/maps/search/?api=1&query=${tx.deliveryLat.toFixed(6)},${tx.deliveryLng.toFixed(6)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline"
+                        >
+                          Open pin in Google Maps
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -3572,7 +3744,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs text-slate-500 dark:text-slate-400">
                     <th className="py-2 pr-3 font-semibold">Payer</th>
-                    <th className="py-2 px-3 font-semibold">Item</th>
+                    <th className="py-2 px-3 font-semibold">Item / Fulfillment</th>
                     <th className="py-2 px-3 font-semibold">Receipt</th>
                     <th className="py-2 px-3 font-semibold text-right">Amount</th>
                     <th className="py-2 px-3 font-semibold text-right">Service Fee</th>
@@ -3581,7 +3753,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                 </thead>
                 <tbody>
                   {filteredTxs.map((tx) => (
-                    <tr key={tx.id} className="border-b border-slate-100 dark:border-slate-800/70 text-xs sm:text-sm">
+                    <tr key={tx.id} className="border-b border-slate-100 dark:border-slate-800/70 text-xs sm:text-sm align-top">
                       <td className="py-3 pr-3 font-semibold text-[#0B1026] dark:text-white">
                         {tx.payerName}
                         <span className="block text-xs text-slate-500 dark:text-slate-400 font-mono-num font-normal">
@@ -3589,7 +3761,32 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           {tx.unitRef ? ` · ${tx.unitRef}` : ''}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">{tx.campaignTitle}</td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300 space-y-1">
+                        <p className="font-medium text-[#0B1026] dark:text-slate-100">{tx.campaignTitle}</p>
+                        {tx.isProductOrder && (
+                          <div className="text-[11px] space-y-0.5 text-slate-500 dark:text-slate-400">
+                            {tx.orderItems && tx.orderItems.length > 0 && (
+                              <p>{tx.orderItems.map((i) => `${i.quantity}× ${i.title}`).join(', ')}</p>
+                            )}
+                            <p className="inline-flex items-center gap-1 font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+                              {tx.fulfillmentMode === 'delivery' ? 'Delivery' : 'Store Pickup'}
+                              {tx.fulfillmentMode === 'delivery' && tx.deliveryAddress ? ` · ${tx.deliveryAddress}` : ''}
+                            </p>
+                            {tx.deliveryNotes && <p>Note: {tx.deliveryNotes}</p>}
+                            {typeof tx.deliveryLat === 'number' && typeof tx.deliveryLng === 'number' && (
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${tx.deliveryLat.toFixed(6)},${tx.deliveryLng.toFixed(6)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-semibold text-[#2563EB] dark:text-blue-400 hover:underline"
+                              >
+                                Google Maps pin
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-3 px-3 font-mono-num text-xs text-[#0B1026] dark:text-slate-200">
                         {tx.mpesaReceipt || tx.reference}
                       </td>
@@ -3599,8 +3796,24 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       <td className="py-3 px-3 font-mono-num text-right text-slate-500 dark:text-slate-400">
                         {formatKes(tx.totalWalletFeeKes, true)}
                       </td>
-                      <td className="py-3 pl-3 text-right capitalize font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
-                        {tx.status}
+                      <td className="py-3 pl-3 text-right space-y-1">
+                        <span className="block capitalize font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+                          {tx.status}
+                        </span>
+                        {tx.isProductOrder && tx.status === 'paid' && (
+                          <select
+                            value={tx.fulfillmentStatus || 'pending'}
+                            disabled={(!canManageCampaigns && !canManageWallet) || savingFulfillmentId === tx.id}
+                            onChange={(e) => void handleUpdateOrderFulfillment(tx.id, e.target.value as FulfillmentStatus)}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1122] px-2 py-1 text-[11px] font-semibold text-[#0B1026] dark:text-white"
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="preparing">Preparing</option>
+                            <option value="ready_for_pickup">Ready for pickup</option>
+                            <option value="out_for_delivery">Out for delivery</option>
+                            <option value="completed">Completed</option>
+                          </select>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -4304,6 +4517,92 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
               <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
                 Variables: <span className="font-mono-num">{'{name} {amount} {org} {campaign} {receipt} {destination}'}</span>
               </p>
+
+              {/* Store Pickup & Delivery Settings */}
+              <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#0B1026] dark:text-white flex items-center gap-2">
+                    <Truck className="w-5 h-5 text-[#0D9488] dark:text-[#2DD4BF] shrink-0" />
+                    <span>Online Store Pickup &amp; Delivery</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Applies to all products on your public storefront. Delivery buyers can type an address or drop a pin on Google Maps.
+                  </p>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+                    <label className="flex items-center justify-between gap-2 text-sm font-semibold text-[#0B1026] dark:text-white cursor-pointer">
+                      <span className="inline-flex items-center gap-2">
+                        <Package className="w-4 h-4 text-[#0D9488]" />
+                        Enable Store Pickup
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={!canEditSettings}
+                        checked={storePickupEnabledDraft}
+                        onChange={(e) => setStorePickupEnabledDraft(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!canEditSettings || !storePickupEnabledDraft}
+                      value={storePickupAddressDraft}
+                      onChange={(e) => setStorePickupAddressDraft(e.target.value)}
+                      placeholder="Pickup address (e.g. Sarit Centre, 1st Floor)"
+                      className={inputClass}
+                    />
+                    <input
+                      type="text"
+                      disabled={!canEditSettings || !storePickupEnabledDraft}
+                      value={storePickupHoursDraft}
+                      onChange={(e) => setStorePickupHoursDraft(e.target.value)}
+                      placeholder="Pickup hours (e.g. Mon–Sat 9am–6pm)"
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+                    <label className="flex items-center justify-between gap-2 text-sm font-semibold text-[#0B1026] dark:text-white cursor-pointer">
+                      <span className="inline-flex items-center gap-2">
+                        <Truck className="w-4 h-4 text-[#0D9488]" />
+                        Enable Delivery
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={!canEditSettings}
+                        checked={storeDeliveryEnabledDraft}
+                        onChange={(e) => setStoreDeliveryEnabledDraft(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                    </label>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Flat Delivery Fee (KES, 0 = Free)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50000}
+                        disabled={!canEditSettings || !storeDeliveryEnabledDraft}
+                        value={storeDeliveryFeeDraft}
+                        onChange={(e) => setStoreDeliveryFeeDraft(Number(e.target.value))}
+                        className={`${inputClass} font-mono-num`}
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      disabled={!canEditSettings || !storeDeliveryEnabledDraft}
+                      value={storeDeliveryAreaDraft}
+                      onChange={(e) => setStoreDeliveryAreaDraft(e.target.value)}
+                      placeholder="Coverage area (e.g. Nairobi & Kiambu)"
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              </div>
+
               {canEditSettings && (
                 <button
                   type="button"

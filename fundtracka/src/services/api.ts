@@ -8,11 +8,14 @@ import type {
   EventTicket,
   ExpenseRecord,
   FeeBreakdown,
+  FulfillmentMode,
+  FulfillmentStatus,
   HubHealthStatus,
   MemberPermissions,
   MemberRole,
   NagatoSetupStatus,
   NagatoWalletBalance,
+  OrderItem,
   Organization,
   OrgUser,
   PaymentDestination,
@@ -111,17 +114,25 @@ export function calculateFeeApi(amount: number) {
 
 export function initiatePublicPayment(payload: {
   orgSlug: string;
-  campaignId: string;
-  amountKes: number;
+  campaignId?: string;
+  amountKes?: number;
   payerName: string;
   payerPhone: string;
   unitRef?: string;
   quantity?: number;
+  orderItems?: Array<{ campaignId: string; quantity: number }>;
+  fulfillmentMode?: FulfillmentMode;
+  deliveryAddress?: string;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  deliveryPlaceId?: string;
+  deliveryNotes?: string;
 }) {
   return request<{
     transaction: Transaction;
     tickets?: EventTicket[];
     whatsappDetail?: string;
+    orderItems?: OrderItem[];
     stk: { ok: boolean; mode: 'nagato' | 'direct' | 'sandbox'; reference: string; message: string };
   }>('/payments/initiate', {
     method: 'POST',
@@ -228,6 +239,14 @@ export function voidTicketApi(ticketId: string) {
   return request<{ ticket: EventTicket }>(
     `/dashboard/tickets/${encodeURIComponent(ticketId)}/void`,
     { method: 'POST' },
+    'org'
+  );
+}
+
+export function updateOrderFulfillmentApi(txId: string, status: FulfillmentStatus) {
+  return request<{ transaction: Transaction }>(
+    `/dashboard/orders/${encodeURIComponent(txId)}/fulfillment`,
+    { method: 'PATCH', body: JSON.stringify({ status }) },
     'org'
   );
 }

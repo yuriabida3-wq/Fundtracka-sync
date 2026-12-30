@@ -10,8 +10,11 @@ import type {
   CrmApiKeySummary,
   EventTicket,
   ExpenseRecord,
+  FulfillmentMode,
+  FulfillmentStatus,
   MemberPermissions,
   MemberRole,
+  OrderItem,
   Organization,
   OrgUser,
   PaymentDestination,
@@ -1027,6 +1030,12 @@ export function serializePublicOrganization(org: Organization): PublicOrganizati
     ...(live.pausedReason ? { pausedReason: live.pausedReason } : {}),
     trialActive: live.trialActive,
     ...(org.trialEndsAtMs ? { trialEndsAtMs: org.trialEndsAtMs } : {}),
+    storePickupEnabled: org.storePickupEnabled ?? true,
+    ...(org.storePickupAddress ? { storePickupAddress: org.storePickupAddress } : {}),
+    ...(org.storePickupHours ? { storePickupHours: org.storePickupHours } : {}),
+    storeDeliveryEnabled: org.storeDeliveryEnabled ?? true,
+    storeDeliveryFeeKes: Math.max(0, Math.round(org.storeDeliveryFeeKes ?? 0)),
+    ...(org.storeDeliveryArea ? { storeDeliveryArea: org.storeDeliveryArea } : {}),
     destination: {
       type: org.destination?.type || 'till',
       providerName: org.destination?.providerName || 'Safaricom M-Pesa',
@@ -1352,6 +1361,10 @@ export function registerOrganizationAndOwner(input: {
     ? `All payments made on this page settle directly into ${trimmedName}'s ${dest.type.toUpperCase()} (${dest.shortCode}).`
     : `Direct M-Pesa collection page for ${trimmedName}.`;
 
+  const trialEnabled = db.settings.trialEnabled ?? true;
+  const trialDays = Math.max(0, db.settings.trialDays ?? 7);
+  const startTrialNow = Boolean(dest.shortCode) && trialEnabled && trialDays > 0;
+
   const org: Organization = {
     id: orgId,
     name: trimmedName,
@@ -1362,6 +1375,12 @@ export function registerOrganizationAndOwner(input: {
     location: (input.location || '').trim() || 'Kenya',
     planType: input.planType || 'monthly_1200',
     planStatus: 'trial',
+    ...(startTrialNow
+      ? {
+          trialStartedAtMs: now,
+          trialEndsAtMs: now + trialDays * 24 * 60 * 60 * 1000,
+        }
+      : {}),
     brandColor: '#2563EB',
     linkStyle: 'classic',
     contactPhone: input.phone.trim(),
@@ -1373,6 +1392,9 @@ export function registerOrganizationAndOwner(input: {
     showPublicTotals: false,
     walletBalanceKes: 0,
     lowBalanceThresholdKes: 200,
+    storePickupEnabled: true,
+    storeDeliveryEnabled: true,
+    storeDeliveryFeeKes: 0,
     destination: dest,
     createdAtMs: now,
   };
@@ -1435,6 +1457,12 @@ export function updateOrganization(
       | 'contactPhone'
       | 'contactEmail'
       | 'lowBalanceThresholdKes'
+      | 'storePickupEnabled'
+      | 'storePickupAddress'
+      | 'storePickupHours'
+      | 'storeDeliveryEnabled'
+      | 'storeDeliveryFeeKes'
+      | 'storeDeliveryArea'
     >
   >
 ): Organization | null {
@@ -1497,6 +1525,27 @@ export function updateOrganization(
       org.lowBalanceThresholdKes = threshold;
     }
   }
+  if (patch.storePickupEnabled !== undefined) {
+    org.storePickupEnabled = Boolean(patch.storePickupEnabled);
+  }
+  if (patch.storePickupAddress !== undefined) {
+    org.storePickupAddress = String(patch.storePickupAddress).trim().slice(0, 240) || undefined;
+  }
+  if (patch.storePickupHours !== undefined) {
+    org.storePickupHours = String(patch.storePickupHours).trim().slice(0, 120) || undefined;
+  }
+  if (patch.storeDeliveryEnabled !== undefined) {
+    org.storeDeliveryEnabled = Boolean(patch.storeDeliveryEnabled);
+  }
+  if (patch.storeDeliveryFeeKes !== undefined) {
+    const fee = Math.round(Number(patch.storeDeliveryFeeKes));
+    if (Number.isFinite(fee) && fee >= 0 && fee <= 50000) {
+      org.storeDeliveryFeeKes = fee;
+    }
+  }
+  if (patch.storeDeliveryArea !== undefined) {
+    org.storeDeliveryArea = String(patch.storeDeliveryArea).trim().slice(0, 160) || undefined;
+  }
   persistState();
   return org;
 }
@@ -1508,7 +1557,6 @@ export function updateOrgDestination(
   const db = ensureLoaded();
   const org = db.organizations.find((o) => o.id === orgId);
   if (!org) return null;
-  const hadShortCode = Boolean(org.destination?.shortCode?.trim());
   org.destination = dest;
   let trialJustStarted = false;
   const hasNow = Boolean(dest.shortCode?.trim());
@@ -1516,7 +1564,6 @@ export function updateOrgDestination(
   const trialDays = Math.max(0, db.settings.trialDays ?? 7);
   if (
     hasNow &&
-    !hadShortCode &&
     org.planStatus === 'trial' &&
     !org.trialStartedAtMs &&
     trialEnabled &&
@@ -1644,9 +1691,19 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
   const db = ensureLoaded();
   const now = Date.now();
   const parsedItemType =
-    input.itemType === 'ticket' || input.itemType === 'unit_rent' ? input.itemType : 'collection';
+    input.itemType === 'ticket' ||
+    input.itemType === 'unit_rent' ||
+    input.itemType === 'product'
+      ? input.itemType
+      : 'collection';
   const normalizedUnits =
     input.unitsList !== undefined ? sanitizeUnitsList(input.unitsList) : undefined;
+  const parseStockQty = (val: unknown): number | undefined => {
+    if (val === '' || val === null || val === undefined) return undefined;
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n) || n < 0) return undefined;
+    return Math.min(100000, n);
+  };
   if (input.id) {
     const existing = db.campaigns.find((c) => c.id === input.id && c.orgId === orgId);
     if (!existing) throw new Error('Campaign not found.');
@@ -1682,6 +1739,12 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
       const cap = Math.round(Number(input.ticketCapacity) || 0);
       existing.ticketCapacity = cap > 0 ? cap : undefined;
     }
+    if (input.sku !== undefined) existing.sku = String(input.sku || '').trim().slice(0, 60) || undefined;
+    if (input.stockQuantity !== undefined) {
+      existing.stockQuantity = parseStockQty(input.stockQuantity);
+    }
+    if (input.allowPickup !== undefined) existing.allowPickup = Boolean(input.allowPickup);
+    if (input.allowDelivery !== undefined) existing.allowDelivery = Boolean(input.allowDelivery);
     persistState();
     return existing;
   }
@@ -1692,7 +1755,13 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
   }
 
   const capVal = Math.round(Number(input.ticketCapacity) || 0);
-  const defaultImg = parsedItemType === 'ticket' ? '/images/event-gathering.jpg' : '/images/church-project.jpg';
+  const stockVal = parseStockQty(input.stockQuantity);
+  const defaultImg =
+    parsedItemType === 'ticket'
+      ? '/images/event-gathering.jpg'
+      : parsedItemType === 'product'
+      ? '/images/hero-qr.jpg'
+      : '/images/church-project.jpg';
   const createFallbackImg = String(input.imageUrl || defaultImg).trim() || defaultImg;
   const createImages = normalizeCampaignImages(input.imageUrls, createFallbackImg);
   const campaign: Campaign = {
@@ -1700,13 +1769,22 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
     orgId,
     slug,
     title: input.title.trim(),
-    categoryLabel: String(input.categoryLabel || (parsedItemType === 'ticket' ? 'Event Ticket' : parsedItemType === 'unit_rent' ? 'Monthly Rent' : 'Project')).trim(),
+    categoryLabel: String(
+      input.categoryLabel ||
+        (parsedItemType === 'ticket'
+          ? 'Event Ticket'
+          : parsedItemType === 'unit_rent'
+          ? 'Monthly Rent'
+          : parsedItemType === 'product'
+          ? 'Product'
+          : 'Project')
+    ).trim(),
     itemType: parsedItemType,
     summary: String(input.summary || '').trim(),
     description: String(input.description || '').trim(),
     imageUrl: createImages[0] || defaultImg,
     imageUrls: createImages,
-    pricingMode: input.pricingMode === 'fixed' ? 'fixed' : 'flexible',
+    pricingMode: parsedItemType === 'product' ? 'fixed' : input.pricingMode === 'fixed' ? 'fixed' : 'flexible',
     unitAmountKes: Math.max(0, Math.round(Number(input.unitAmountKes ?? 1000))),
     suggestedAmountsKes:
       Array.isArray(input.suggestedAmountsKes) && input.suggestedAmountsKes.length > 0
@@ -1723,6 +1801,8 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
           ? 'Guest Name / Pass Note'
           : parsedItemType === 'unit_rent'
           ? 'House / Unit Number'
+          : parsedItemType === 'product'
+          ? 'Size / Variant / Order Note (optional)'
           : 'Reference Note (optional)')
     ).trim(),
     unitsList: normalizedUnits,
@@ -1731,6 +1811,11 @@ export function upsertCampaign(orgId: string, input: Partial<Campaign> & { title
     listedOnPublicEvents: parsedItemType === 'ticket' ? Boolean(input.listedOnPublicEvents ?? true) : false,
     ticketCapacity: capVal > 0 ? capVal : undefined,
     ticketsSold: 0,
+    sku: String(input.sku || '').trim().slice(0, 60) || undefined,
+    stockQuantity: stockVal,
+    stockSold: 0,
+    allowPickup: parsedItemType === 'product' ? Boolean(input.allowPickup ?? true) : undefined,
+    allowDelivery: parsedItemType === 'product' ? Boolean(input.allowDelivery ?? true) : undefined,
     createdAtMs: now,
   };
   db.campaigns.unshift(campaign);
@@ -2007,6 +2092,40 @@ export function canAffordWhatsAppReceipt(orgId: string): boolean {
   return availableAfterHolds >= db.settings.whatsappUnitFeeKes;
 }
 
+export function getAvailableProductStock(campaignId: string): {
+  stockQuantity: number | null;
+  sold: number;
+  reservedPending: number;
+  remaining: number | null;
+} {
+  const db = ensureLoaded();
+  const campaign = db.campaigns.find((c) => c.id === campaignId);
+  const sold = campaign?.stockSold || 0;
+  const stockQuantity =
+    typeof campaign?.stockQuantity === 'number' ? Math.max(0, campaign.stockQuantity) : null;
+  const now = Date.now();
+  const reservedPending = db.transactions.reduce((sum, t) => {
+    if (
+      !t.isProductOrder ||
+      t.status !== 'pending' ||
+      now - t.createdAtMs > TICKET_RESERVATION_TTL_MS
+    ) {
+      return sum;
+    }
+    if (Array.isArray(t.orderItems) && t.orderItems.length > 0) {
+      const matched = t.orderItems.find((item) => item.campaignId === campaignId);
+      return matched ? sum + Math.max(1, matched.quantity) : sum;
+    }
+    if (t.campaignId === campaignId) {
+      return sum + Math.max(1, t.quantity || 1);
+    }
+    return sum;
+  }, 0);
+  const remaining =
+    stockQuantity !== null ? Math.max(0, stockQuantity - sold - reservedPending) : null;
+  return { stockQuantity, sold, reservedPending, remaining };
+}
+
 export function createPendingTransaction(input: {
   org: Organization;
   campaign: Campaign;
@@ -2016,10 +2135,28 @@ export function createPendingTransaction(input: {
   quantity?: number;
   amountKes: number;
   mode: Transaction['mode'];
+  isProductOrder?: boolean;
+  orderItems?: OrderItem[];
+  subtotalKes?: number;
+  deliveryFeeKes?: number;
+  fulfillmentMode?: FulfillmentMode;
+  deliveryAddress?: string;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  deliveryPlaceId?: string;
+  deliveryNotes?: string;
 }): Transaction {
   const db = ensureLoaded();
   const isTicket = input.campaign.itemType === 'ticket';
-  const qty = Math.max(1, Math.min(10, Math.round(Number(input.quantity) || 1)));
+  const isProductOrder = Boolean(input.isProductOrder || input.campaign.itemType === 'product');
+  const qty = isProductOrder
+    ? Math.max(
+        1,
+        (input.orderItems && input.orderItems.length > 0
+          ? input.orderItems.reduce((s, item) => s + Math.max(1, item.quantity), 0)
+          : Math.round(Number(input.quantity) || 1))
+      )
+    : Math.max(1, Math.min(10, Math.round(Number(input.quantity) || 1)));
 
   // Enforce atomic capacity reservation (sold + active pending holds + qty <= ticketCapacity)
   if (isTicket && input.campaign.ticketCapacity) {
@@ -2032,6 +2169,39 @@ export function createPendingTransaction(input: {
       ) as Error & { statusCode?: number };
       err.statusCode = 409;
       throw err;
+    }
+  }
+
+  // Enforce atomic product stock holds for single or multi-item product orders
+  if (isProductOrder) {
+    const lines: OrderItem[] =
+      input.orderItems && input.orderItems.length > 0
+        ? input.orderItems
+        : [
+            {
+              campaignId: input.campaign.id,
+              title: input.campaign.title,
+              sku: input.campaign.sku,
+              unitPriceKes: input.campaign.unitAmountKes,
+              quantity: Math.max(1, Math.round(Number(input.quantity) || 1)),
+              lineTotalKes: input.amountKes,
+              imageUrl: input.campaign.imageUrl,
+            },
+          ];
+    for (const line of lines) {
+      const prod = db.campaigns.find((c) => c.id === line.campaignId && c.orgId === input.org.id);
+      if (prod && typeof prod.stockQuantity === 'number') {
+        const stock = getAvailableProductStock(prod.id);
+        if (stock.remaining !== null && line.quantity > stock.remaining) {
+          const err = new Error(
+            stock.remaining === 0
+              ? `${prod.title} is currently out of stock.`
+              : `Only ${stock.remaining} left in stock for ${prod.title}.`
+          ) as Error & { statusCode?: number };
+          err.statusCode = 409;
+          throw err;
+        }
+      }
     }
   }
 
@@ -2049,17 +2219,44 @@ export function createPendingTransaction(input: {
   }
 
   const reference = `FT-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const orderSummaryTitle =
+    isProductOrder && input.orderItems && input.orderItems.length > 1
+      ? `Order (${input.orderItems.length} items · ${qty} unit${qty > 1 ? 's' : ''})`
+      : input.campaign.title;
+
   const tx: Transaction = {
     id: makeId('tx'),
     orgId: input.org.id,
     campaignId: input.campaign.id,
-    campaignTitle: input.campaign.title,
+    campaignTitle: orderSummaryTitle,
     reference,
     payerName: input.payerName.trim() || 'Anonymous Supporter',
     payerPhone: input.payerPhone,
     unitRef: input.unitRef?.trim() || undefined,
     quantity: qty,
     isTicketPurchase: isTicket,
+    ...(isProductOrder
+      ? {
+          isProductOrder: true,
+          orderItems: input.orderItems,
+          subtotalKes: roundMoney(input.subtotalKes ?? fee.amountKes),
+          deliveryFeeKes: roundMoney(input.deliveryFeeKes ?? 0),
+          fulfillmentMode: input.fulfillmentMode || 'pickup',
+          deliveryAddress: input.deliveryAddress?.trim().slice(0, 240) || undefined,
+          deliveryLat:
+            typeof input.deliveryLat === 'number' && Number.isFinite(input.deliveryLat)
+              ? input.deliveryLat
+              : undefined,
+          deliveryLng:
+            typeof input.deliveryLng === 'number' && Number.isFinite(input.deliveryLng)
+              ? input.deliveryLng
+              : undefined,
+          deliveryPlaceId: input.deliveryPlaceId?.trim().slice(0, 160) || undefined,
+          deliveryNotes: input.deliveryNotes?.trim().slice(0, 240) || undefined,
+          fulfillmentStatus: 'pending' as FulfillmentStatus,
+          fulfillmentUpdatedAtMs: Date.now(),
+        }
+      : {}),
     grossAmountKes: fee.amountKes,
     payheroBaseFeeKes: fee.payheroBaseFeeKes,
     markupPercent: fee.markupPercent,
@@ -2256,10 +2453,48 @@ export function finalizeTransactionPaid(
     }
   }
 
+  // Final atomic stock gate for product orders before confirming sale
+  if (tx.isProductOrder) {
+    const lines: OrderItem[] =
+      tx.orderItems && tx.orderItems.length > 0
+        ? tx.orderItems
+        : [
+            {
+              campaignId: tx.campaignId,
+              title: tx.campaignTitle,
+              unitPriceKes: campaign?.unitAmountKes ?? tx.grossAmountKes,
+              quantity: qty,
+              lineTotalKes: tx.grossAmountKes,
+            },
+          ];
+    for (const line of lines) {
+      const prod = db.campaigns.find((c) => c.id === line.campaignId && c.orgId === org.id);
+      if (prod && typeof prod.stockQuantity === 'number') {
+        const soldSoFar = prod.stockSold || 0;
+        if (soldSoFar + line.quantity > prod.stockQuantity) {
+          tx.status = 'failed';
+          tx.failureReason = `${prod.title} sold out before payment confirmation; order could not be fulfilled.`;
+          persistState();
+          return {
+            tx,
+            alreadyFinalized: false,
+            capacityExceeded: true,
+            org,
+            tickets: [],
+          };
+        }
+      }
+    }
+  }
+
   tx.status = 'paid';
   tx.failureReason = undefined;
   tx.mpesaReceipt = mpesaReceipt || `MP${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   tx.verifiedAtMs = Date.now();
+  if (tx.isProductOrder && !tx.fulfillmentStatus) {
+    tx.fulfillmentStatus = 'pending';
+    tx.fulfillmentUpdatedAtMs = Date.now();
+  }
 
   if (tx.kind === 'wallet_topup') {
     org.walletBalanceKes = roundMoney(org.walletBalanceKes + tx.grossAmountKes);
@@ -2298,11 +2533,23 @@ export function finalizeTransactionPaid(
     return { tx, alreadyFinalized: false, org, tickets: [] };
   }
 
-  if (campaign) {
+  if (tx.isProductOrder && tx.orderItems && tx.orderItems.length > 0) {
+    for (const line of tx.orderItems) {
+      const prod = db.campaigns.find((c) => c.id === line.campaignId && c.orgId === org.id);
+      if (prod) {
+        prod.raisedAmountKes = roundMoney(prod.raisedAmountKes + line.lineTotalKes);
+        prod.contributorCount += 1;
+        prod.stockSold = (prod.stockSold || 0) + Math.max(1, line.quantity);
+      }
+    }
+  } else if (campaign) {
     campaign.raisedAmountKes = roundMoney(campaign.raisedAmountKes + tx.grossAmountKes);
     campaign.contributorCount += 1;
     if (tx.isTicketPurchase) {
       campaign.ticketsSold = (campaign.ticketsSold || 0) + qty;
+    }
+    if (tx.isProductOrder) {
+      campaign.stockSold = (campaign.stockSold || 0) + qty;
     }
   }
 
@@ -2369,6 +2616,20 @@ export function finalizeTransactionPaid(
   persistState();
   logPostgresAuditEvent('payment_paid', org.id, tx.grossAmountKes, tx.mpesaReceipt || tx.reference);
   return { tx, alreadyFinalized: false, org, tickets: issuedTickets };
+}
+
+export function updateOrderFulfillmentStatus(
+  orgId: string,
+  txId: string,
+  status: FulfillmentStatus
+): Transaction | null {
+  const db = ensureLoaded();
+  const tx = db.transactions.find((t) => t.id === txId && t.orgId === orgId);
+  if (!tx || !tx.isProductOrder) return null;
+  tx.fulfillmentStatus = status;
+  tx.fulfillmentUpdatedAtMs = Date.now();
+  persistState();
+  return tx;
 }
 
 export function recordWhatsAppCharge(

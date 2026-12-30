@@ -9,6 +9,7 @@ import {
   Monitor,
   Palette,
   ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Ticket,
   X,
@@ -265,12 +266,17 @@ export function PublicLinkPreview({
                 >
                   {activeItems.map((item) => {
                     const isTicket = item.itemType === 'ticket';
+                    const isProduct = item.itemType === 'product';
                     const isFree = isTicket && item.unitAmountKes === 0;
                     const cap = item.ticketCapacity || 0;
                     const sold = item.ticketsSold || 0;
                     const seatsLeft =
                       isTicket && cap > 0
                         ? item.ticketsRemaining ?? Math.max(0, cap - sold)
+                        : null;
+                    const stockLeft =
+                      isProduct && typeof item.stockQuantity === 'number'
+                        ? item.stockRemaining ?? Math.max(0, item.stockQuantity - (item.stockSold || 0))
                         : null;
                     const availPct =
                       seatsLeft !== null && cap > 0
@@ -304,6 +310,11 @@ export function PublicLinkPreview({
                                 {seatsLeft === 0 ? 'Sold out' : `${seatsLeft} of ${cap} tickets left`}
                               </p>
                             )}
+                            {stockLeft !== null && (
+                              <p className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {stockLeft === 0 ? 'Out of stock' : `${stockLeft} in stock`}
+                              </p>
+                            )}
                           </div>
                           <button
                             type="button"
@@ -311,7 +322,7 @@ export function PublicLinkPreview({
                             className="shrink-0 px-3 py-2 rounded-xl text-xs font-semibold opacity-95"
                             style={{ backgroundColor: brandHex, color: brandCtaText }}
                           >
-                            {isFree ? 'Claim' : isTicket ? 'Buy' : 'Pay'}
+                            {isFree ? 'Claim' : isProduct ? 'Add' : isTicket ? 'Buy' : 'Pay'}
                           </button>
                         </div>
                       );
@@ -385,14 +396,34 @@ export function PublicLinkPreview({
                               </div>
                             </div>
                           )}
+                          {isProduct && (
+                            <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              {[item.allowPickup !== false ? 'Pickup' : '', item.allowDelivery !== false ? 'Delivery' : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                              {stockLeft !== null ? ` · ${stockLeft === 0 ? 'Out of stock' : `${stockLeft} left`}` : ''}
+                            </p>
+                          )}
                           <button
                             type="button"
                             disabled
                             className="mt-3.5 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold opacity-95"
                             style={{ backgroundColor: brandHex, color: brandCtaText }}
                           >
-                            {isTicket ? <Ticket className="w-3.5 h-3.5" /> : <Smartphone className="w-3.5 h-3.5" />}
-                            {isFree ? 'Get Free RSVP Pass' : isTicket ? 'Buy QR Ticket' : 'Pay via M-Pesa'}
+                            {isProduct ? (
+                              <ShoppingBag className="w-3.5 h-3.5" />
+                            ) : isTicket ? (
+                              <Ticket className="w-3.5 h-3.5" />
+                            ) : (
+                              <Smartphone className="w-3.5 h-3.5" />
+                            )}
+                            {isFree
+                              ? 'Get Free RSVP Pass'
+                              : isProduct
+                              ? 'Add to bag'
+                              : isTicket
+                              ? 'Buy QR Ticket'
+                              : 'Pay via M-Pesa'}
                           </button>
                         </div>
                       </div>

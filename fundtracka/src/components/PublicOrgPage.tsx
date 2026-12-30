@@ -3,8 +3,11 @@ import {
   ArrowLeft,
   Calendar,
   MapPin,
+  Minus,
+  Plus,
   QrCode,
   ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Ticket,
   Wallet,
@@ -26,6 +29,7 @@ import {
 import { formatKes, isValidKenyanPhone } from '../utils/fees';
 import { BrandedReceiptCard } from './BrandedReceiptCard';
 import { QrPosterCard } from './QrCodePoster';
+import { getProductStockLeft, StoreCartDrawer } from './StoreCartDrawer';
 import type { AppRoute } from './TopBar';
 
 interface PublicOrgPageProps {
@@ -48,6 +52,8 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
   const [checkoutCampaign, setCheckoutCampaign] = useState<Campaign | null>(null);
   const [activeImageByCamp, setActiveImageByCamp] = useState<Record<string, number>>({});
   const [expandedDescByCamp, setExpandedDescByCamp] = useState<Record<string, boolean>>({});
+  const [cartQtyById, setCartQtyById] = useState<Record<string, number>>({});
+  const [cartOpen, setCartOpen] = useState(false);
 
   // Checkout state
   const [amountKes, setAmountKes] = useState<number>(1000);
@@ -493,7 +499,14 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
       <div className="mt-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className={linkStyle === 'minimal' ? 'lg:col-span-8 min-w-0 space-y-4' : 'lg:col-span-8 min-w-0 space-y-6'}>
           <h2 className="font-display text-2xl font-bold text-[#0B1026] dark:text-white break-words">
-            {campaigns.some((c) => c.itemType === 'ticket') ? 'Available tickets & payment links' : 'Available payment items'}
+            {campaigns.some((c) => c.itemType === 'product') &&
+            !campaigns.some((c) => c.itemType !== 'product')
+              ? 'Shop products'
+              : campaigns.some((c) => c.itemType === 'product')
+              ? 'Products, tickets & payment links'
+              : campaigns.some((c) => c.itemType === 'ticket')
+              ? 'Available tickets & payment links'
+              : 'Available payment items'}
           </h2>
 
           {campaigns.length === 0 ? (
@@ -501,14 +514,148 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
               <p className="text-sm text-slate-500 dark:text-slate-400">No published items yet.</p>
             </div>
           ) : (
+            <div className="space-y-8">
+              {/* E-commerce Product Catalog Grid */}
+              {campaigns.some((c) => c.itemType === 'product') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {campaigns
+                    .filter((c) => c.itemType === 'product')
+                    .map((prod) => {
+                      const prodImages = Array.from(
+                        new Set(
+                          (prod.imageUrls && prod.imageUrls.length > 0 ? prod.imageUrls : [prod.imageUrl])
+                            .map((u) => String(u || '').trim())
+                            .filter(Boolean)
+                        )
+                      ).slice(0, 3);
+                      const imgIdx = Math.min(activeImageByCamp[prod.id] || 0, Math.max(0, prodImages.length - 1));
+                      const stockLeft = getProductStockLeft(prod);
+                      const outOfStock = stockLeft === 0;
+                      const inBagQty = cartQtyById[prod.id] || 0;
+                      const maxQty = stockLeft !== null ? Math.min(50, stockLeft) : 50;
+
+                      return (
+                        <article
+                          key={prod.id}
+                          className="group bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col"
+                        >
+                          <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-900 overflow-hidden">
+                            <img
+                              src={prodImages[imgIdx] || prod.imageUrl}
+                              alt={prod.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                            />
+                            {prodImages.length > 1 && (
+                              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1.5">
+                                {prodImages.map((_, idx) => (
+                                  <button
+                                    key={`${prod.id}-dot-${idx}`}
+                                    type="button"
+                                    aria-label={`Photo ${idx + 1} for ${prod.title}`}
+                                    onClick={() =>
+                                      setActiveImageByCamp((prev) => ({ ...prev, [prod.id]: idx }))
+                                    }
+                                    className={`w-1.5 h-1.5 rounded-full cursor-pointer ${
+                                      idx === imgIdx ? 'bg-white' : 'bg-white/45'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <div className="p-4 flex-1 flex flex-col">
+                            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400 truncate">
+                              {prod.categoryLabel}
+                            </p>
+                            <h3 className="font-display text-sm font-semibold text-[#0B1026] dark:text-white mt-0.5 line-clamp-2">
+                              {prod.title}
+                            </h3>
+                            <p className="font-mono-num text-sm font-bold text-[#0B1026] dark:text-slate-100 mt-1.5">
+                              {formatKes(prod.unitAmountKes)}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex-1">
+                              {outOfStock
+                                ? 'Out of stock'
+                                : stockLeft !== null
+                                ? `${stockLeft} in stock`
+                                : [prod.allowPickup !== false ? 'Pickup' : '', prod.allowDelivery !== false ? 'Delivery' : '']
+                                    .filter(Boolean)
+                                    .join(' · ') || 'Available'}
+                            </p>
+
+                            {inBagQty > 0 ? (
+                              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F7F8FC] dark:bg-[#0B1122] p-1">
+                                <button
+                                  type="button"
+                                  aria-label={`Remove one ${prod.title}`}
+                                  onClick={() =>
+                                    setCartQtyById((prev) => {
+                                      const next = { ...prev };
+                                      if (inBagQty <= 1) delete next[prod.id];
+                                      else next[prod.id] = inBagQty - 1;
+                                      return next;
+                                    })
+                                  }
+                                  className="w-8 h-8 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="font-mono-num text-xs font-bold text-[#0B1026] dark:text-white">
+                                  {inBagQty} in bag
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Add one more ${prod.title}`}
+                                  disabled={inBagQty >= maxQty || !isOrgLive}
+                                  onClick={() =>
+                                    setCartQtyById((prev) => ({
+                                      ...prev,
+                                      [prod.id]: Math.min(maxQty, inBagQty + 1),
+                                    }))
+                                  }
+                                  className="w-8 h-8 rounded-lg bg-white dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={outOfStock || !isOrgLive}
+                                onClick={() =>
+                                  setCartQtyById((prev) => ({ ...prev, [prod.id]: 1 }))
+                                }
+                                className="mt-3 w-full py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                                style={{ backgroundColor: brandHex, color: brandCtaText }}
+                              >
+                                <ShoppingBag className="w-3.5 h-3.5" />
+                                {!isOrgLive
+                                  ? isTrialExpired
+                                    ? 'Paused'
+                                    : 'Preview'
+                                  : outOfStock
+                                  ? 'Out of Stock'
+                                  : 'Add to bag'}
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                </div>
+              )}
+
+              {/* Non-product Campaigns / Tickets / Rent */}
+              {campaigns.some((c) => c.itemType !== 'product') && (
             <div
               className={
-                linkStyle === 'spotlight' && campaigns.length > 1
+                linkStyle === 'spotlight' && campaigns.filter((c) => c.itemType !== 'product').length > 1
                   ? 'grid grid-cols-1 md:grid-cols-2 gap-6'
                   : 'space-y-5'
               }
             >
-              {campaigns.map((camp) => {
+              {campaigns.filter((c) => c.itemType !== 'product').map((camp) => {
                 const pct =
                   camp.goalAmountKes > 0
                     ? Math.min(100, Math.round((camp.raisedAmountKes / camp.goalAmountKes) * 100))
@@ -846,6 +993,8 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
                   </article>
                 );
               })}
+            </div>
+              )}
             </div>
           )}
         </div>
@@ -1257,6 +1406,53 @@ export function PublicOrgPage({ slug, onNavigate }: PublicOrgPageProps) {
           </div>
         </div>
       )}
+
+      {/* Floating Bag Action Button */}
+      {(() => {
+        const cartEntries = Object.entries(cartQtyById)
+          .map(([cid, qty]) => {
+            const camp = campaigns.find((c) => c.id === cid && c.itemType === 'product');
+            return camp && qty > 0 ? { campaign: camp, quantity: qty } : null;
+          })
+          .filter((x): x is { campaign: Campaign; quantity: number } => Boolean(x));
+        const bagCount = cartEntries.reduce((s, e) => s + e.quantity, 0);
+        const bagTotal = cartEntries.reduce((s, e) => s + e.campaign.unitAmountKes * e.quantity, 0);
+
+        return (
+          <>
+            {bagCount > 0 && !cartOpen && (
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl shadow-xl font-semibold text-sm cursor-pointer"
+                style={{ backgroundColor: brandHex, color: brandCtaText }}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>View Bag ({bagCount})</span>
+                <span className="font-mono-num opacity-90">{formatKes(bagTotal)}</span>
+              </button>
+            )}
+            {cartOpen && (
+              <StoreCartDrawer
+                org={org}
+                entries={cartEntries}
+                shareUrl={orgShareUrl}
+                onUpdateQty={(cid, nextQty) =>
+                  setCartQtyById((prev) => {
+                    const next = { ...prev };
+                    if (nextQty <= 0) delete next[cid];
+                    else next[cid] = nextQty;
+                    return next;
+                  })
+                }
+                onClearCart={() => setCartQtyById({})}
+                onOrderPaid={loadOrg}
+                onClose={() => setCartOpen(false)}
+              />
+            )}
+          </>
+        );
+      })()}
     </main>
   );
 }

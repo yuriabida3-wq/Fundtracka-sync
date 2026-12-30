@@ -4,11 +4,14 @@ import {
   Calendar,
   CheckCircle2,
   Download,
+  ExternalLink,
   MapPin,
   MessageCircle,
+  Package,
   Printer,
   ShieldCheck,
   Ticket,
+  Truck,
 } from 'lucide-react';
 import type { Campaign, EventTicket, Organization, PublicOrganization, Transaction } from '../types/fundtracka';
 import { darkenHex, getContrastTextColor, hexToRgba, normalizeBrandHex } from '../utils/brandTheme';
@@ -229,7 +232,14 @@ async function renderBrandedReceiptPng(params: {
     drawField('Item / Campaign', `${campaign.title} (${campaign.categoryLabel})`, 48, 566, 370);
   }
 
-  if (campaign.eventVenue || campaign.eventDateIso) {
+  if (tx.isProductOrder) {
+    const modeLabel = tx.fulfillmentMode === 'delivery' ? 'Delivery' : 'Store Pickup';
+    const destText =
+      tx.fulfillmentMode === 'delivery'
+        ? tx.deliveryAddress || 'Address provided'
+        : org.storePickupAddress || org.location || 'See store details';
+    drawField(modeLabel, destText, 450, 566, 380);
+  } else if (campaign.eventVenue || campaign.eventDateIso) {
     const venueParts = [
       campaign.eventDateIso
         ? new Date(campaign.eventDateIso).toLocaleDateString('en-KE', {
@@ -474,6 +484,92 @@ export function BrandedReceiptCard({
               </div>
             )}
           </div>
+
+          {/* Product Order Items & Pickup/Delivery Summary */}
+          {tx.isProductOrder && (
+            <div className="rounded-2xl p-3.5 bg-[#F7F8FC] dark:bg-[#0F1629] border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#0B1026] dark:text-white">
+                  {tx.fulfillmentMode === 'delivery' ? (
+                    <Truck className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
+                  ) : (
+                    <Package className="w-3.5 h-3.5 text-[#0D9488] dark:text-[#2DD4BF]" />
+                  )}
+                  {tx.fulfillmentMode === 'delivery' ? 'Delivery Order' : 'Store Pickup Order'}
+                </span>
+                <span className="font-mono-num text-[11px] font-semibold text-slate-500 dark:text-slate-400 capitalize">
+                  {(tx.fulfillmentStatus || 'pending').replaceAll('_', ' ')}
+                </span>
+              </div>
+
+              {tx.orderItems && tx.orderItems.length > 0 && (
+                <ul className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
+                  {tx.orderItems.map((line) => (
+                    <li key={line.campaignId} className="py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[#0B1026] dark:text-slate-200 truncate">
+                        <span className="font-mono-num font-bold">{line.quantity}×</span> {line.title}
+                      </span>
+                      <span className="font-mono-num font-semibold text-[#0B1026] dark:text-white shrink-0">
+                        {formatKes(line.lineTotalKes)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="space-y-1 text-[11px]">
+                {typeof tx.subtotalKes === 'number' && (
+                  <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                    <span>Subtotal</span>
+                    <span className="font-mono-num">{formatKes(tx.subtotalKes)}</span>
+                  </div>
+                )}
+                {tx.fulfillmentMode === 'delivery' && (
+                  <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                    <span>Delivery fee</span>
+                    <span className="font-mono-num">
+                      {(tx.deliveryFeeKes || 0) === 0 ? 'Free' : formatKes(tx.deliveryFeeKes || 0)}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {tx.fulfillmentMode === 'delivery' && (
+                <div className="pt-1 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0D9488] dark:text-[#2DD4BF]" />
+                    <span className="break-words">{tx.deliveryAddress || 'Address provided'}</span>
+                  </p>
+                  {tx.deliveryNotes && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-5">
+                      Note: {tx.deliveryNotes}
+                    </p>
+                  )}
+                  {typeof tx.deliveryLat === 'number' &&
+                    typeof tx.deliveryLng === 'number' &&
+                    Number.isFinite(tx.deliveryLat) &&
+                    Number.isFinite(tx.deliveryLng) && (
+                      <a
+                        href={`https://www.google.com/maps/search/?api=1&query=${tx.deliveryLat.toFixed(6)},${tx.deliveryLng.toFixed(6)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="no-print pl-5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline"
+                      >
+                        Open pinned location in Google Maps
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                </div>
+              )}
+
+              {tx.fulfillmentMode !== 'delivery' && org.storePickupAddress && (
+                <p className="pt-1 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+                  Pickup at: <span className="font-semibold text-[#0B1026] dark:text-white">{org.storePickupAddress}</span>
+                  {org.storePickupHours ? ` (${org.storePickupHours})` : ''}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* QR Passes OR Branded Receipt Verification QR */}
           {tickets.length > 0 ? (

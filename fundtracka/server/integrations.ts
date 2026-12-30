@@ -711,6 +711,33 @@ export async function dispatchWhatsAppReceipt(params: {
     messageText += ` | Gate Pass: ${codes} (single-use QR receipt — scan once at check-in).`;
   }
 
+  if (tx.isProductOrder) {
+    const itemList =
+      tx.orderItems && tx.orderItems.length > 0
+        ? tx.orderItems.map((i) => `${i.quantity}x ${i.title}`).join(', ')
+        : tx.campaignTitle;
+    const modeLabel =
+      tx.fulfillmentMode === 'delivery' ? 'Delivery' : 'Store Pickup';
+    const destDetails =
+      tx.fulfillmentMode === 'delivery'
+        ? [
+            tx.deliveryAddress ? `Address: ${tx.deliveryAddress}` : '',
+            typeof tx.deliveryLat === 'number' &&
+            typeof tx.deliveryLng === 'number' &&
+            Number.isFinite(tx.deliveryLat) &&
+            Number.isFinite(tx.deliveryLng)
+              ? `Pin: https://www.google.com/maps/search/?api=1&query=${tx.deliveryLat.toFixed(6)},${tx.deliveryLng.toFixed(6)}`
+              : '',
+            tx.deliveryNotes ? `Note: ${tx.deliveryNotes}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : org.storePickupAddress
+        ? `Pickup at: ${org.storePickupAddress}`
+        : '';
+    messageText += ` | Items: ${itemList} | ${modeLabel}${destDetails ? ` (${destDetails})` : ''}`;
+  }
+
   messageText = messageText.slice(0, 4096);
 
   try {

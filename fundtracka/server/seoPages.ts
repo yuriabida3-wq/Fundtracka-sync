@@ -568,74 +568,118 @@ export function buildSeoPage({
       ? `${org.destination.type.toUpperCase()} ${org.destination.shortCode}${org.destination.accountNumber ? ` · Acc ${org.destination.accountNumber}` : ''}`
       : 'Setup preview · Till/Paybill pending';
     const eventItems = orgCampaigns.filter((c) => c.itemType === 'ticket' && c.published);
+    const productItems = orgCampaigns.filter((c) => c.itemType === 'product' && c.published);
     const calcRemaining = (c: Campaign) => {
       if (!c.ticketCapacity || c.ticketCapacity <= 0) return null;
       return typeof c.ticketsRemaining === 'number'
         ? Math.max(0, c.ticketsRemaining)
         : Math.max(0, c.ticketCapacity - (c.ticketsSold || 0));
     };
+    const calcProductRemaining = (c: Campaign) => {
+      if (typeof c.stockQuantity !== 'number') return null;
+      return typeof c.stockRemaining === 'number'
+        ? Math.max(0, c.stockRemaining)
+        : Math.max(0, c.stockQuantity - (c.stockSold || 0));
+    };
+    const eventNodes = eventItems.slice(0, 4).map((ev) => {
+      const seatsLeft = calcRemaining(ev);
+      const availability =
+        seatsLeft === 0
+          ? 'https://schema.org/SoldOut'
+          : seatsLeft !== null && seatsLeft <= 15
+          ? 'https://schema.org/LimitedAvailability'
+          : 'https://schema.org/InStock';
+      return {
+        '@type': 'Event',
+        name: ev.title,
+        description: ev.summary || org.tagline,
+        startDate: ev.eventDateIso || undefined,
+        eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
+        eventStatus: 'https://schema.org/EventScheduled',
+        ...(ev.ticketCapacity ? { maximumAttendeeCapacity: ev.ticketCapacity } : {}),
+        ...(seatsLeft !== null ? { remainingAttendeeCapacity: seatsLeft } : {}),
+        location: {
+          '@type': 'Place',
+          name: ev.eventVenue || org.location || 'Kenya',
+        },
+        organizer: {
+          '@type': 'Organization',
+          name: org.name,
+          url: `${base}/c/${encodeURIComponent(org.slug)}`,
+        },
+        offers: {
+          '@type': 'Offer',
+          price: String(ev.unitAmountKes || 0),
+          priceCurrency: 'KES',
+          availability,
+          url: `${base}/c/${encodeURIComponent(org.slug)}`,
+        },
+      };
+    });
+    const productNodes = productItems.slice(0, 6).map((prod) => {
+      const left = calcProductRemaining(prod);
+      const availability =
+        left === 0
+          ? 'https://schema.org/OutOfStock'
+          : left !== null && left <= 5
+          ? 'https://schema.org/LimitedAvailability'
+          : 'https://schema.org/InStock';
+      return {
+        '@type': 'Product',
+        name: prod.title,
+        description: prod.summary || org.tagline,
+        ...(prod.sku ? { sku: prod.sku } : {}),
+        offers: {
+          '@type': 'Offer',
+          price: String(prod.unitAmountKes || 0),
+          priceCurrency: 'KES',
+          availability,
+          url: `${base}/c/${encodeURIComponent(org.slug)}`,
+        },
+      };
+    });
+    const graphNodes = [...eventNodes, ...productNodes];
     const jsonLd =
-      isOrgLive && eventItems.length > 0
+      isOrgLive && graphNodes.length > 0
         ? {
             '@context': 'https://schema.org',
-            '@graph': eventItems.slice(0, 4).map((ev) => {
-              const seatsLeft = calcRemaining(ev);
-              const availability =
-                seatsLeft === 0
-                  ? 'https://schema.org/SoldOut'
-                  : seatsLeft !== null && seatsLeft <= 15
-                  ? 'https://schema.org/LimitedAvailability'
-                  : 'https://schema.org/InStock';
-              return {
-                '@type': 'Event',
-                name: ev.title,
-                description: ev.summary || org.tagline,
-                startDate: ev.eventDateIso || undefined,
-                eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
-                eventStatus: 'https://schema.org/EventScheduled',
-                ...(ev.ticketCapacity ? { maximumAttendeeCapacity: ev.ticketCapacity } : {}),
-                ...(seatsLeft !== null ? { remainingAttendeeCapacity: seatsLeft } : {}),
-                location: {
-                  '@type': 'Place',
-                  name: ev.eventVenue || org.location || 'Kenya',
-                },
-                organizer: {
-                  '@type': 'Organization',
-                  name: org.name,
-                  url: `${base}/c/${encodeURIComponent(org.slug)}`,
-                },
-                offers: {
-                  '@type': 'Offer',
-                  price: String(ev.unitAmountKes || 0),
-                  priceCurrency: 'KES',
-                  availability,
-                  url: `${base}/c/${encodeURIComponent(org.slug)}`,
-                },
-              };
-            }),
+            '@graph': graphNodes,
           }
         : undefined;
     const showPublicTotals = Boolean(org.showPublicTotals);
     const itemsHtml = orgCampaigns
       .map((c) => {
         const seatsLeft = c.itemType === 'ticket' ? calcRemaining(c) : null;
+        const stockLeft = c.itemType === 'product' ? calcProductRemaining(c) : null;
         const ticketBadge =
           seatsLeft !== null && c.ticketCapacity
             ? seatsLeft === 0
               ? '<p class="mt-2 font-mono-num text-xs font-bold text-rose-700">Sold out (0 remaining)</p>'
               : `<p class="mt-2 font-mono-num text-xs font-semibold text-[#0B1026]">${seatsLeft} of ${c.ticketCapacity} tickets remaining</p>`
+            : stockLeft !== null
+            ? stockLeft === 0
+              ? '<p class="mt-2 font-mono-num text-xs font-bold text-rose-700">Out of stock</p>'
+              : `<p class="mt-2 font-mono-num text-xs font-semibold text-[#0B1026]">${stockLeft} in stock</p>`
             : '';
         const totalsLine =
-          showPublicTotals && c.goalAmountKes > 0
+          showPublicTotals && c.goalAmountKes > 0 && c.itemType !== 'product'
             ? `<p class="mt-1.5 font-mono-num text-xs text-slate-500">${escHtml(formatKes(c.raisedAmountKes))} of ${escHtml(formatKes(c.goalAmountKes))}</p>`
             : '';
         const metaLine =
           c.itemType === 'ticket' && (c.eventDateIso || c.eventVenue)
             ? `<p class="mt-1 text-xs text-slate-500">${escHtml([c.eventDateIso, c.eventVenue].filter(Boolean).join(' · '))}</p>`
+            : c.itemType === 'product'
+            ? `<p class="mt-1 text-xs text-slate-500">${escHtml([c.allowPickup !== false ? 'Pickup' : '', c.allowDelivery !== false ? 'Delivery' : ''].filter(Boolean).join(' · '))}</p>`
             : '';
-        return `<li class="p-5 rounded-2xl bg-white border border-slate-200"><h2 class="font-bold text-lg">${escHtml(c.title)}</h2><p class="mt-1 text-sm text-slate-600">${escHtml(c.summary)}</p>${metaLine}<p class="mt-2 font-mono-num text-sm font-bold text-[#0D9488]">${c.pricingMode === 'fixed' ? (c.unitAmountKes === 0 ? 'Free RSVP' : escHtml(formatKes(c.unitAmountKes))) : `From ${escHtml(formatKes(c.unitAmountKes))}`}</p>${ticketBadge}${totalsLine}</li>`;
+        return `<li class="p-5 rounded-2xl bg-white border border-slate-200"><h2 class="font-bold text-lg">${escHtml(c.title)}</h2><p class="mt-1 text-sm text-slate-600">${escHtml(c.summary)}</p>${metaLine}<p class="mt-2 font-mono-num text-sm font-bold text-[#0D9488]">${c.pricingMode === 'fixed' || c.itemType === 'product' ? (c.unitAmountKes === 0 ? 'Free RSVP' : escHtml(formatKes(c.unitAmountKes))) : `From ${escHtml(formatKes(c.unitAmountKes))}`}</p>${ticketBadge}${totalsLine}</li>`;
       })
       .join('');
+    const headingLabel =
+      productItems.length > 0 && eventItems.length === 0
+        ? 'Store Products'
+        : productItems.length > 0
+        ? 'Products, Tickets &amp; Items'
+        : 'Available Tickets &amp; Items';
     return {
       statusCode: 200,
       title: `${org.name} – Pay via M-Pesa | FundTracka`,
@@ -653,7 +697,7 @@ export function buildSeoPage({
         <p class="mt-3 text-base text-slate-600 max-w-2xl">${escHtml(org.tagline || org.description || '')}</p>
         <p class="mt-3 font-mono-num text-sm font-semibold text-[#0D9488]">${escHtml(destText)}</p>
         ${!isOrgLive ? `<p class="mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 max-w-xl">${isTrialExpired ? 'Payments paused: the organizer free trial ended. Renew to resume M-Pesa payments.' : 'Setup Preview Mode: live M-Pesa payments open once setup is finished.'}</p>` : ''}
-        ${itemsHtml ? `<section class="mt-8"><h2 class="font-display text-xl font-bold mb-3">Available Tickets &amp; Items</h2><ul class="grid sm:grid-cols-2 gap-4">${itemsHtml}</ul></section>` : ''}
+        ${itemsHtml ? `<section class="mt-8"><h2 class="font-display text-xl font-bold mb-3">${headingLabel}</h2><ul class="grid sm:grid-cols-2 gap-4">${itemsHtml}</ul></section>` : ''}
       `),
     };
   }
