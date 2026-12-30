@@ -407,7 +407,7 @@ export function OnboardingWizard({ settings, onRegistered, onNavigate }: Onboard
             7-day free launch trial + free WhatsApp account alerts
           </p>
           <p>
-            Accounts start with a KES 0.00 Service Wallet (no free credit). Link your Till or Paybill to go live free for 7 days; plans start at {formatKes(startingPlanKes)} afterward, and promo coupons work at checkout.
+            Every account gets a free <strong>KES 150 starter Service Wallet credit</strong> to cover initial M-Pesa and WhatsApp receipt fees. Link your Till or Paybill to go live free for 7 days; plans start at {formatKes(startingPlanKes)} afterward, and promo coupons work at checkout.
           </p>
         </div>
 

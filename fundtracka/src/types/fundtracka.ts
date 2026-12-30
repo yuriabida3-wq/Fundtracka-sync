@@ -109,6 +109,7 @@ export interface Organization {
   showPublicTotals?: boolean;
   walletBalanceKes: number;
   lowBalanceThresholdKes: number;
+  starterCreditGrantedAtMs?: number;
   storePickupEnabled?: boolean;
   storePickupAddress?: string;
   storePickupHours?: string;

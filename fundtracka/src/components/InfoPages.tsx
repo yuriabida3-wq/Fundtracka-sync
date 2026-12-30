@@ -209,8 +209,8 @@ export function PricingPage({ settings, publicCoupons = [], onNavigate }: InfoPa
           </h1>
           <p className="mt-3 text-base text-slate-600 dark:text-slate-300">
             {trialEnabled
-              ? `Start with a ${trialDays}-day free trial once you link your Till or Paybill (KES 0.00 starting wallet — no free credit).`
-              : 'Get started free and pick a package when ready to go live.'}{' '}
+              ? `Start with a ${trialDays}-day free trial once you link your Till or Paybill, plus a free KES 150 starter Service Wallet credit.`
+              : 'Get started free with a KES 150 starter Service Wallet credit and pick a package when ready to go live.'}{' '}
             Paid plans start at KES {eventPrice.toLocaleString('en-KE')}, promo coupons work at checkout, and prepaid Service Wallet top-ups (from KES 200) cover M-Pesa transaction costs and optional WhatsApp receipts.
           </p>
 

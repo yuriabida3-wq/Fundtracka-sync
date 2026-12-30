@@ -276,7 +276,7 @@ export function buildSeoPage({
             name: 'Does the Service Wallet include free starter credit?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'No. Your prepaid Service Wallet starts at KES 0.00 and can be topped up from KES 200 strictly for per-transaction fees and optional customer WhatsApp receipts.',
+              text: 'Yes. Every account receives a free KES 150 starter Service Wallet credit to cover initial M-Pesa transaction fees and optional customer WhatsApp receipts during the 7-day trial. You can top up from KES 200 afterward.',
             },
           },
         ],
@@ -290,7 +290,7 @@ export function buildSeoPage({
           <div class="p-6 rounded-2xl bg-white border border-slate-200"><h2 class="font-bold text-lg">Business Pro</h2><p class="mt-2 font-mono-num text-2xl font-bold">${escHtml(formatKes(businessKes))}/mo</p><p class="text-xs text-slate-500">${escHtml(formatKes(annualBiz))}/mo billed annually (−20%)</p><ul class="mt-4 space-y-2 text-sm text-slate-600"><li>Everything in Organization</li><li>Custom WhatsApp receipt messages</li><li>Multi-category exports</li><li>Priority onboarding &amp; support</li></ul></div>
         </section>
         <section class="mt-10 grid sm:grid-cols-2 gap-6">
-          <div class="p-6 rounded-2xl bg-white border border-slate-200"><h2 class="font-bold text-lg mb-3">Service Wallet &amp; Add-Ons</h2><ul class="space-y-2 text-sm text-slate-600"><li>Prepaid Service Wallet starts at <strong>KES 0.00</strong> (no free credit; top up from KES 200 for transaction costs)</li><li>Optional customer WhatsApp receipts: <strong>KES ${escHtml(waFee)}</strong> per message</li><li>Account &amp; trial WhatsApp alerts are free from FundTracka</li></ul><h3 class="font-semibold text-sm mt-4 mb-2">Markup Tiers</h3><table class="w-full text-sm text-left">${markupRows}</table></div>
+          <div class="p-6 rounded-2xl bg-white border border-slate-200"><h2 class="font-bold text-lg mb-3">Service Wallet &amp; Add-Ons</h2><ul class="space-y-2 text-sm text-slate-600"><li>Includes <strong>KES 150 free starter credit</strong> for your 7-day trial (top up from KES 200 afterward for transaction costs)</li><li>Optional customer WhatsApp receipts: <strong>KES ${escHtml(waFee)}</strong> per message</li><li>Account &amp; trial WhatsApp alerts are free from FundTracka</li></ul><h3 class="font-semibold text-sm mt-4 mb-2">Markup Tiers</h3><table class="w-full text-sm text-left">${markupRows}</table></div>
           <div class="p-6 rounded-2xl bg-white border border-slate-200"><h2 class="font-bold text-lg mb-3">Sample Upstream Base Fee Tiers</h2><table class="w-full text-sm text-left">${baseFeeSample}</table><p class="mt-3 text-xs text-slate-500">Full tiered schedule continues up to KES 750,000+.</p></div>
         </section>
       `),

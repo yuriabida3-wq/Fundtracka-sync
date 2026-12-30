@@ -876,6 +876,40 @@ function readJsonFileSnapshot(): DatabaseState | null {
   }
 }
 
+export const STARTER_WALLET_CREDIT_KES = 150;
+const STARTER_WALLET_CREDIT_REF = 'STARTER-150';
+const STARTER_WALLET_CREDIT_NOTE = 'Free KES 150 starter Service Wallet credit for your 7-day trial';
+
+function applyStarterWalletCreditToExistingOrgs(state: DatabaseState): boolean {
+  const now = Date.now();
+  let changed = false;
+  for (const org of state.organizations) {
+    if (org.starterCreditGrantedAtMs) continue;
+    const alreadyCredited = state.walletLedger.some(
+      (entry) => entry.orgId === org.id && entry.reference === STARTER_WALLET_CREDIT_REF
+    );
+    if (alreadyCredited) {
+      org.starterCreditGrantedAtMs = now;
+      changed = true;
+      continue;
+    }
+    org.walletBalanceKes = roundMoney((org.walletBalanceKes || 0) + STARTER_WALLET_CREDIT_KES);
+    org.starterCreditGrantedAtMs = now;
+    state.walletLedger.unshift({
+      id: makeId('wld'),
+      orgId: org.id,
+      type: 'topup',
+      amountKes: STARTER_WALLET_CREDIT_KES,
+      balanceAfterKes: org.walletBalanceKes,
+      reference: STARTER_WALLET_CREDIT_REF,
+      note: STARTER_WALLET_CREDIT_NOTE,
+      createdAtMs: now,
+    });
+    changed = true;
+  }
+  return changed;
+}
+
 export async function initStore(): Promise<'postgresql' | 'json'> {
   if (cachedState) return activeDbMode;
   const loaded = await initPostgresSchemaAndLoad<DatabaseState>(
@@ -884,10 +918,14 @@ export async function initStore(): Promise<'postgresql' | 'json'> {
   );
   activeDbMode = loaded.mode;
   cachedState = normalizeStateShape(loaded.state);
+  const creditedExisting = applyStarterWalletCreditToExistingOrgs(cachedState);
   if (activeDbMode === 'postgresql') {
     const persisted = await loadPersistedSessionsFromPostgres();
     for (const s of persisted) {
       sessions.set(s.tokenHash, s);
+    }
+    if (creditedExisting) {
+      await persistStateStrict();
     }
   } else {
     persistState();
@@ -920,9 +958,13 @@ function ensureLoaded(): DatabaseState {
   const snapshot = readJsonFileSnapshot();
   if (snapshot) {
     cachedState = snapshot;
+    if (applyStarterWalletCreditToExistingOrgs(cachedState)) {
+      persistState();
+    }
     return cachedState;
   }
   cachedState = createInitialState();
+  applyStarterWalletCreditToExistingOrgs(cachedState);
   persistState();
   return cachedState;
 }
@@ -1390,8 +1432,9 @@ export function registerOrganizationAndOwner(input: {
       '{org}: Thank you {name} for your verified KES {amount} payment for {campaign}. M-Pesa Ref: {receipt}. Funds settled directly to {destination}.',
     showPublicExpenses: false,
     showPublicTotals: false,
-    walletBalanceKes: 0,
+    walletBalanceKes: STARTER_WALLET_CREDIT_KES,
     lowBalanceThresholdKes: 200,
+    starterCreditGrantedAtMs: now,
     storePickupEnabled: true,
     storeDeliveryEnabled: true,
     storeDeliveryFeeKes: 0,
@@ -1414,6 +1457,16 @@ export function registerOrganizationAndOwner(input: {
 
   db.organizations.unshift(org);
   db.users.push(user);
+  db.walletLedger.unshift({
+    id: makeId('wld'),
+    orgId,
+    type: 'topup',
+    amountKes: STARTER_WALLET_CREDIT_KES,
+    balanceAfterKes: STARTER_WALLET_CREDIT_KES,
+    reference: STARTER_WALLET_CREDIT_REF,
+    note: STARTER_WALLET_CREDIT_NOTE,
+    createdAtMs: now,
+  });
   persistState();
 
   const token = createSession({ kind: 'org', userId: user.id, orgId });

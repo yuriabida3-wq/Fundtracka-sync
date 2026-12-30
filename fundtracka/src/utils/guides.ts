@@ -141,7 +141,7 @@ export const GUIDES: GuideArticle[] = [
       {
         question: 'What is the prepaid Service Wallet used for?',
         answer:
-          'Your Service Wallet starts at KES 0.00 (no free credit). Top up from KES 200 strictly to cover per-transaction processing fees and optional customer WhatsApp receipts (KES 1.50/message).',
+          'Every account includes a free KES 150 starter Service Wallet credit for the 7-day trial. Top up afterward from KES 200 strictly to cover per-transaction processing fees and optional customer WhatsApp receipts (KES 1.50/message).',
       },
       {
         question: 'Can I preview my payment page before going live?',

@@ -138,8 +138,9 @@ test('Account-only free signup starts in setup preview and becomes live after de
   });
 
   assert.equal(created.org.planStatus, 'trial');
-  assert.equal(created.org.walletBalanceKes, 0);
-  assert.equal(store.listWalletLedger(created.org.id).length, 0);
+  assert.equal(created.org.walletBalanceKes, 150);
+  assert.equal(store.listWalletLedger(created.org.id).length, 1);
+  assert.equal(store.listWalletLedger(created.org.id)[0].reference, 'STARTER-150');
   assert.equal(created.org.destination.shortCode, '');
   assert.equal(store.serializePublicOrganization(created.org).isLive, false);
 
@@ -180,8 +181,8 @@ test('Account-only free signup starts in setup preview and becomes live after de
 
   const refreshed = store.getOrganizationById(created.org.id)!;
   assert.equal(refreshed.planStatus, 'active');
-  assert.equal(refreshed.walletBalanceKes, 0);
-  assert.equal(store.canAffordWhatsAppReceipt(created.org.id), false);
+  assert.equal(refreshed.walletBalanceKes, 150);
+  assert.equal(store.canAffordWhatsAppReceipt(created.org.id), true);
   assert.equal(store.serializePublicOrganization(refreshed).isLive, true);
   assert.equal(
     store.listPublicEvents().some((e) => e.orgSlug === 'zuri-studio-test'),
@@ -247,7 +248,7 @@ test('Nagato webhook HMAC verification supports new raw-body contract and legacy
   }
 });
 
-test('Signup with a Till/Paybill immediately activates the 7-day free trial while keeping wallet at KES 0', async () => {
+test('Signup with a Till/Paybill immediately activates the 7-day free trial and grants KES 150 starter wallet credit', async () => {
   await store.initStore();
   const created = store.registerOrganizationAndOwner({
     orgName: 'Kili Roasters Shop',
@@ -273,7 +274,8 @@ test('Signup with a Till/Paybill immediately activates the 7-day free trial whil
   const trialDays = store.getPlatformSettings().trialDays ?? 7;
   const approxMs = trialDays * 24 * 60 * 60 * 1000;
   assert.ok(Math.abs(created.org.trialEndsAtMs! - created.org.trialStartedAtMs! - approxMs) < 5000);
-  assert.equal(created.org.walletBalanceKes, 0);
+  assert.equal(created.org.walletBalanceKes, 150);
+  assert.ok(typeof created.org.starterCreditGrantedAtMs === 'number');
 
   const pub = store.serializePublicOrganization(created.org);
   assert.equal(pub.isLive, true);

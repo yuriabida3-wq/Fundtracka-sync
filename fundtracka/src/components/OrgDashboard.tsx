@@ -2288,7 +2288,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                       </p>
                     )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Your plan starts with a <strong>KES 0.00 Service Wallet</strong> (no free credit). Top up your prepaid Service Wallet (min KES 200) to cover M-Pesa transaction costs and optional WhatsApp receipts.
+                      Every account includes a free <strong>KES 150 starter Service Wallet credit</strong> for your 7-day trial. Top up afterward (min KES 200) to cover M-Pesa transaction costs and optional WhatsApp receipts.
                     </p>
                   </div>
                 )
@@ -3833,7 +3833,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     {formatKes(org.walletBalanceKes, true)}
                   </p>
                   <p className="text-xs text-white/80 mt-2 max-w-md leading-relaxed">
-                    Separate from your plan — top up this prepaid wallet strictly for <strong>transaction costs</strong>: per-payment M-Pesa STK processing fees (Free RSVP = KES 0) and KES {waFee} optional WhatsApp receipts. New accounts start at KES 0.00 with no free credit.
+                    Separate from your plan — top up this prepaid wallet strictly for <strong>transaction costs</strong>: per-payment M-Pesa STK processing fees (Free RSVP = KES 0) and KES {waFee} optional WhatsApp receipts. Includes a free <strong>KES 150 starter credit</strong> for your 7-day trial.
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px] font-semibold text-white/90 w-fit">
