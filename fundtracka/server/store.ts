@@ -2143,7 +2143,6 @@ export function createPendingTransaction(input: {
   deliveryAddress?: string;
   deliveryLat?: number;
   deliveryLng?: number;
-  deliveryPlaceId?: string;
   deliveryNotes?: string;
 }): Transaction {
   const db = ensureLoaded();
@@ -2251,7 +2250,6 @@ export function createPendingTransaction(input: {
             typeof input.deliveryLng === 'number' && Number.isFinite(input.deliveryLng)
               ? input.deliveryLng
               : undefined,
-          deliveryPlaceId: input.deliveryPlaceId?.trim().slice(0, 160) || undefined,
           deliveryNotes: input.deliveryNotes?.trim().slice(0, 240) || undefined,
           fulfillmentStatus: 'pending' as FulfillmentStatus,
           fulfillmentUpdatedAtMs: Date.now(),

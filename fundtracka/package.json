@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.0",
-    "@vis.gl/react-google-maps": "^1.10.2",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "jspdf": "^4.2.1",

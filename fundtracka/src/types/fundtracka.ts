@@ -286,7 +286,6 @@ export interface Transaction {
   deliveryAddress?: string;
   deliveryLat?: number;
   deliveryLng?: number;
-  deliveryPlaceId?: string;
   deliveryNotes?: string;
   fulfillmentStatus?: FulfillmentStatus;
   fulfillmentUpdatedAtMs?: number;

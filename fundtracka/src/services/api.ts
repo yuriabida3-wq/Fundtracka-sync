@@ -125,7 +125,6 @@ export function initiatePublicPayment(payload: {
   deliveryAddress?: string;
   deliveryLat?: number;
   deliveryLng?: number;
-  deliveryPlaceId?: string;
   deliveryNotes?: string;
 }) {
   return request<{

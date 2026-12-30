@@ -555,7 +555,7 @@ export function BrandedReceiptCard({
                         rel="noopener noreferrer"
                         className="no-print pl-5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline"
                       >
-                        Open pinned location in Google Maps
+                        View GPS pin on map
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     )}

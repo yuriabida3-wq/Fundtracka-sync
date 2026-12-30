@@ -726,7 +726,7 @@ export async function dispatchWhatsAppReceipt(params: {
             typeof tx.deliveryLng === 'number' &&
             Number.isFinite(tx.deliveryLat) &&
             Number.isFinite(tx.deliveryLng)
-              ? `Pin: https://www.google.com/maps/search/?api=1&query=${tx.deliveryLat.toFixed(6)},${tx.deliveryLng.toFixed(6)}`
+              ? `GPS pin: https://www.google.com/maps/search/?api=1&query=${tx.deliveryLat.toFixed(6)},${tx.deliveryLng.toFixed(6)}`
               : '',
             tx.deliveryNotes ? `Note: ${tx.deliveryNotes}` : '',
           ]

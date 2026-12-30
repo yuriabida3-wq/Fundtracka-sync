@@ -884,7 +884,6 @@ async function startServer() {
         deliveryAddress: rawDeliveryAddress,
         deliveryLat: rawDeliveryLat,
         deliveryLng: rawDeliveryLng,
-        deliveryPlaceId: rawDeliveryPlaceId,
         deliveryNotes: rawDeliveryNotes,
       } = req.body || {};
       const org = getOrganizationBySlug(String(orgSlug || ''));
@@ -912,7 +911,6 @@ async function startServer() {
       let deliveryAddress: string | undefined;
       let deliveryLat: number | undefined;
       let deliveryLng: number | undefined;
-      let deliveryPlaceId: string | undefined;
       let deliveryNotes: string | undefined;
 
       if (hasMultiItems) {
@@ -990,7 +988,7 @@ async function startServer() {
         if (fulfillmentMode === 'delivery') {
           const cleanAddr = String(rawDeliveryAddress || '').trim().slice(0, 240);
           if (cleanAddr.length < 3) {
-            res.status(400).json({ error: 'Enter your delivery address or select a location on Google Maps.' });
+            res.status(400).json({ error: 'Select your county and enter your delivery location.' });
             return;
           }
           deliveryAddress = cleanAddr;
@@ -1001,14 +999,11 @@ async function startServer() {
             const lat = Number(rawDeliveryLat);
             const lng = Number(rawDeliveryLng);
             if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-              res.status(400).json({ error: 'Invalid delivery map coordinates.' });
+              res.status(400).json({ error: 'Invalid delivery GPS coordinates.' });
               return;
             }
             deliveryLat = Number(lat.toFixed(6));
             deliveryLng = Number(lng.toFixed(6));
-          }
-          if (rawDeliveryPlaceId) {
-            deliveryPlaceId = String(rawDeliveryPlaceId).trim().slice(0, 160) || undefined;
           }
         }
         if (rawDeliveryNotes) {
@@ -1058,7 +1053,7 @@ async function startServer() {
             }
             const cleanAddr = String(rawDeliveryAddress || '').trim().slice(0, 240);
             if (cleanAddr.length < 3) {
-              res.status(400).json({ error: 'Enter your delivery address or select a location on Google Maps.' });
+              res.status(400).json({ error: 'Select your county and enter your delivery location.' });
               return;
             }
             deliveryAddress = cleanAddr;
@@ -1069,14 +1064,11 @@ async function startServer() {
               const lat = Number(rawDeliveryLat);
               const lng = Number(rawDeliveryLng);
               if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-                res.status(400).json({ error: 'Invalid delivery map coordinates.' });
+                res.status(400).json({ error: 'Invalid delivery GPS coordinates.' });
                 return;
               }
               deliveryLat = Number(lat.toFixed(6));
               deliveryLng = Number(lng.toFixed(6));
-            }
-            if (rawDeliveryPlaceId) {
-              deliveryPlaceId = String(rawDeliveryPlaceId).trim().slice(0, 160) || undefined;
             }
           } else if (!pickupOk) {
             res.status(400).json({ error: 'Store pickup is not enabled for this product.' });
@@ -1182,7 +1174,6 @@ async function startServer() {
               deliveryAddress,
               deliveryLat,
               deliveryLng,
-              deliveryPlaceId,
               deliveryNotes,
             }
           : {}),

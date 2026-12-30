@@ -74,7 +74,11 @@ export function StoreCartDrawer({
   const [fulfillmentMode, setFulfillmentMode] = useState<FulfillmentMode>(
     allowDelivery ? 'delivery' : 'pickup'
   );
-  const [location, setLocation] = useState<SelectedDeliveryLocation>({ address: '' });
+  const [location, setLocation] = useState<SelectedDeliveryLocation>({
+    county: '',
+    locationDetail: '',
+    address: '',
+  });
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [payerName, setPayerName] = useState('');
   const [payerPhone, setPayerPhone] = useState('');
@@ -136,8 +140,8 @@ export function StoreCartDrawer({
       setError('Pickup and delivery are currently unavailable for these items.');
       return;
     }
-    if (fulfillmentMode === 'delivery' && location.address.trim().length < 3) {
-      setError('Enter your delivery address or select a location on Google Maps.');
+    if (fulfillmentMode === 'delivery' && (!location.county.trim() || location.locationDetail.trim().length < 2)) {
+      setError('Select your county and enter your town, estate, or landmark for delivery.');
       return;
     }
     if (!isValidKenyanPhone(payerPhone)) {
@@ -159,7 +163,6 @@ export function StoreCartDrawer({
               deliveryAddress: location.address.trim(),
               deliveryLat: location.lat,
               deliveryLng: location.lng,
-              deliveryPlaceId: location.placeId,
             }
           : {}),
         deliveryNotes: deliveryNotes.trim() || undefined,

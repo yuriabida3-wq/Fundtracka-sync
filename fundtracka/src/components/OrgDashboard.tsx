@@ -155,7 +155,7 @@ const ACTION_PRESETS: ActionPreset[] = [
     defaultCategoryLabel: 'Shop',
     defaultAmount: 1500,
     defaultGoal: 0,
-    defaultSummary: 'Order online with pickup or delivery (type address or pin on Google Maps).',
+    defaultSummary: 'Order online with pickup or delivery (choose county and enter your location).',
     defaultImage: '/images/hero-qr.jpg',
     defaultPrompt: 'Size / Color / Order Note (optional)',
   },
@@ -3142,7 +3142,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                             className="rounded border-slate-300"
                           />
                           <Truck className="w-3.5 h-3.5 text-[#0D9488]" />
-                          Allow delivery (address / Google Maps)
+                          Allow delivery (county &amp; location)
                         </label>
                       </div>
                     </div>
@@ -3728,7 +3728,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] dark:text-blue-400 hover:underline"
                         >
-                          Open pin in Google Maps
+                          Open GPS pin
                           <ExternalLink className="w-3 h-3" />
                         </a>
                       )}
@@ -3780,7 +3780,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 font-semibold text-[#2563EB] dark:text-blue-400 hover:underline"
                               >
-                                Google Maps pin
+                                GPS pin
                                 <ExternalLink className="w-3 h-3" />
                               </a>
                             )}
@@ -4526,7 +4526,7 @@ export function OrgDashboard({ currentUser, onSignedOut, onNavigate }: OrgDashbo
                     <span>Online Store Pickup &amp; Delivery</span>
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Applies to all products on your public storefront. Delivery buyers can type an address or drop a pin on Google Maps.
+                    Applies to all products on your public storefront. Delivery buyers pick their county, enter their town or landmark, and can optionally attach a free GPS pin.
                   </p>
                 </div>
 
